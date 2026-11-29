@@ -49,10 +49,10 @@ const gh = (p: PrRef) => new Promise<PrState | null>(res =>
   execFile('gh', ['pr', 'view', String(p.number), '--repo', p.repo, '--json', 'state,mergedAt,closedAt'], { timeout: 20_000 },
     (err, out) => { try { res(err ? null : JSON.parse(out)) } catch { res(null) } }))
 
-let running = false
+let running = 0
 export async function precheckPrNeeds(now = Date.now(), lookup = gh) {
-  if (running || now - Number(syncValue('prPrecheckAt') ?? 0) < HOUR / 4) return 0
-  running = true
+  if ((running && Date.now() - running < HOUR / 4) || now - Number(syncValue('prPrecheckAt') ?? 0) < HOUR / 4) return 0
+  const mine = running = Date.now()
   saveSync('prPrecheckAt', String(now))
   let closed = 0
   try {
@@ -72,6 +72,6 @@ export async function precheckPrNeeds(now = Date.now(), lookup = gh) {
       const ev = closingEvidence(prs, cache)
       if (ev) { updateNeed(n.id, { status: 'resolved', evidence: ev }, 'pr-precheck', now); closed++ }
     }
-  } finally { running = false }
+  } finally { if (running === mine) running = 0 }
   return closed
 }

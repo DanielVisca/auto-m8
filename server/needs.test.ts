@@ -228,3 +228,9 @@ test('the PR digest scout can be named scout-prs or scout-<anything>-prs', async
   assert.deepEqual(prsDeciding({ source: 'PostHog scout · signals-scout-team-prs', title: '[sandbox_prompt:signals_scout:signals-scout-team-prs] review', context: ctx, url: null }), [{ repo: 'PostHog/app', number: 7 }])
   assert.equal(prsDeciding({ source: 'PostHog scout', title: 'Scout self-improvement: signals-scout-team-prs', context: ctx, url: null }), null)
 })
+
+test('bounded() rejects a hung await so a sweep can finish', async () => {
+  const { bounded } = await import('./needs.ts')
+  await assert.rejects(bounded(new Promise(() => {}), 20, 'hang'), /hang timed out/)
+  assert.equal(await bounded(Promise.resolve(7), 1000, 'ok'), 7)
+})

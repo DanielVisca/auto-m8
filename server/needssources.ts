@@ -107,13 +107,14 @@ export function captureApproval(a: { id: string; owner: string; what: string; ur
   else if (old && activeNeed(old)) updateNeed(old.id, { status: 'resolved', evidence: `The user ${a.state} browser approval ${a.id}. The browser wakes the owning agent to continue.` }, 'browser')
 }
 
-let cloudBusy = false
+// A busy flag that never clears silently stops sync forever (2026-11-26 → 28); expire it.
+let cloudBusy = 0
 export async function syncScoutNeeds(fetch: (path: string) => Promise<any>, now = Date.now()) {
   // No project yet: the indexer picks the key's own project on its next sync (indexer.ts ensureUser).
   if (!settings.posthog.projectId) return
   const interval = syncValue('cloudError') ? 2 * 60_000 : 15 * 60_000
-  if (cloudBusy || now - Number(syncValue('cloudAttempt') ?? 0) < interval) return
-  cloudBusy = true
+  if ((cloudBusy && Date.now() - cloudBusy < 15 * 60_000) || now - Number(syncValue('cloudAttempt') ?? 0) < interval) return
+  const mine = cloudBusy = Date.now()
   saveSync('cloudAttempt', String(now))
   const prefix = `/api/projects/${settings.posthog.projectId}`, base = `${settings.posthog.host}/project/${settings.posthog.projectId}`
   const scope = `${new URL(settings.posthog.host).host}/${settings.posthog.projectId}`
@@ -150,5 +151,5 @@ export async function syncScoutNeeds(fetch: (path: string) => Promise<any>, now 
     }
     saveSync('cloudAt', String(now)); saveSync('cloudError', errors.join('; ').slice(0, 1000))
   } catch (e) { saveSync('cloudError', String(e).slice(0, 1000)) }
-  finally { cloudBusy = false }
+  finally { if (cloudBusy === mine) cloudBusy = 0 }
 }
