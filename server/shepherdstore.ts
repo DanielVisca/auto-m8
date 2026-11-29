@@ -48,10 +48,17 @@ for (const sql of [
 // Older shepherd runs marked what they posted with this. Still ignored, no longer written: perch now
 // knows the shepherd's comments by when they were posted (during one of its runs).
 export const MARK = '<!-- perch-shepherd -->'
+// Watching a PR that enroll() remembered as 'not-agent' adopts it: the source changes too, or
+// watched() (shepherd status) and revive() keep hiding a PR that is actually enabled
+// (posthog#114733 sat enabled but invisible, so auditors re-enrolled it again and again).
 export function watch(url: string, source: 'auto' | 'manual' = 'manual') {
   run(`insert into shepherd_watch (url, enabled, source, created_at) values (?, 1, ?, ?)
-       on conflict(url) do update set enabled = 1, paused_reason = null, paused_at = null, start_failures = 0, stopped_at = null`, url, source, Date.now())
+       on conflict(url) do update set enabled = 1, paused_reason = null, paused_at = null, start_failures = 0, stopped_at = null,
+         source = case when shepherd_watch.source = 'not-agent' then excluded.source else shepherd_watch.source end`, url, source, Date.now())
 }
+// Rows adopted before that fix: enroll() only ever writes 'not-agent' rows disabled, so an enabled
+// one was watched on purpose. Deliberately stopped rows (enabled = 0) keep their source.
+run(`update shepherd_watch set source = 'manual' where source = 'not-agent' and enabled = 1`)
 // A deliberate stop: revive() leaves it alone, and the verify run it may have out is dropped.
 export const unwatch = (url: string) => run('update shepherd_watch set enabled = 0, awaiting = null, stopped_at = ? where url = ?', Date.now(), url)
 export const watched = () => all<any>('select url, enabled, source, stage, outcome, conversation_id, pending, paused_reason, runs, runs_day, last_run_at from shepherd_watch where source != \'not-agent\' order by created_at desc')

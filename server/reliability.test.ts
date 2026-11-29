@@ -39,3 +39,19 @@ test('tests launched from a Perch agent cannot inherit its live data or database
   assert.match(line, /PROBE :memory: \S*perch-test-/)
   assert.doesNotMatch(line, /Application Support/)
 })
+
+test('watching a PR remembered as not-agent adopts it, so shepherd status shows it; stopped rows stay stopped', async () => {
+  const { watch, watched } = await import('./shepherdstore.ts')
+  const adopted = 'https://github.com/PostHog/posthog/pull/914733', stopped = 'https://github.com/PostHog/posthog/pull/920730'
+  run(`insert or replace into shepherd_watch (url, enabled, source, created_at) values (?, 0, 'not-agent', 0)`, adopted)
+  run(`insert or replace into shepherd_watch (url, enabled, source, created_at, stopped_at) values (?, 0, 'not-agent', 0, 1)`, stopped)
+  watch(adopted)
+  const rows = watched()
+  assert.equal(rows.find((r: any) => r.url === adopted)?.source, 'manual')
+  assert.equal(rows.find((r: any) => r.url === adopted)?.enabled, 1)
+  assert.equal(rows.find((r: any) => r.url === stopped), undefined)
+  // An auto-watched PR re-watched by hand keeps its source.
+  const auto = 'https://github.com/PostHog/posthog/pull/930000'
+  watch(auto, 'auto'); watch(auto)
+  assert.equal(watched().find((r: any) => r.url === auto)?.source, 'auto')
+})
