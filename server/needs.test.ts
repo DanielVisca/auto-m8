@@ -201,11 +201,15 @@ test('free PR pre-check: only shepherd/digest items, all PRs finished, closes wi
   const done = reportNeed({ key: 'pc-done', source: 'shepherd', title: 'Shepherd: posthog#9001', context: 'stuck' }, now)
   const open = reportNeed({ key: 'pc-open', source: 'shepherd', title: 'Shepherd: posthog#9002', context: 'stuck' }, now)
   const other = reportNeed({ key: 'pc-other', source: 'chat', title: 'pick timing', context: 'https://github.com/PostHog/posthog/pull/9001' }, now)
-  const closed = await precheckPrNeeds(now, async p => ({ state: p.number === 9001 ? 'MERGED' : 'OPEN' }))
+  const closed = await precheckPrNeeds(now, async p => ({ state: p.number === 9001 ? 'MERGED' : 'OPEN', mergedAt: new Date(now + 60_000).toISOString() }))
   assert.ok(closed >= 1)
   assert.equal(need(done.id)!.status, 'resolved')
   assert.equal(need(open.id)!.status, 'checking')
   assert.equal(need(other.id)!.status, 'checking')
+  // An ask raised after the PR merged (post-merge verify) is not made moot by that merge.
+  const merged = new Map([['PostHog/posthog#1', { state: 'MERGED', mergedAt: '2026-11-19T20:00:00Z' }]])
+  assert.equal(closingEvidence([{ repo: 'PostHog/posthog', number: 1 }], merged, Date.parse('2026-11-20T00:00:00Z')), null)
+  assert.ok(closingEvidence([{ repo: 'PostHog/posthog', number: 1 }], merged, Date.parse('2026-11-18T00:00:00Z')))
   // Throttled: a second sweep inside 15 minutes does nothing.
   assert.equal(await precheckPrNeeds(now + 1000, async () => ({ state: 'MERGED' })), 0)
 })

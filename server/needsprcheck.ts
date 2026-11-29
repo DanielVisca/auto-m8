@@ -3,7 +3,7 @@
 // Scope stays narrow on purpose: a merged linked PR is NOT proof an arbitrary ask is done.
 // Only shepherd items (the ask IS the PR) and PR digests (the ask is reviewing those PRs) qualify.
 import { execFile } from 'node:child_process'
-import { all } from './db.ts'
+import { all, get } from './db.ts'
 import { updateNeed, saveSync, syncValue, HOUR, type Need } from './needsstore.ts'
 
 const PR_URL = /github\.com\/(PostHog\/[\w.-]+)\/pull\/(\d+)/g
@@ -35,11 +35,16 @@ export function prsDeciding(n: Pick<Need, 'source' | 'title' | 'context' | 'url'
   return refs.size ? [...refs.values()] : null
 }
 
-export function closingEvidence(prs: PrRef[], states: Map<string, PrState>): string | null {
+// askedAt: when the source last reported this ask. A merge only makes an ask moot if the ask
+// came first; a shepherd's post-merge verify ask ("NOT MET", "who owns the follow-up") is raised
+// after the merge and must survive it (posthog#138496, closed wrongly on 2026-11-26).
+export function closingEvidence(prs: PrRef[], states: Map<string, PrState>, askedAt = 0): string | null {
   const lines: string[] = []
   for (const p of prs) {
     const s = states.get(`${p.repo}#${p.number}`)
     if (!s || !['MERGED', 'CLOSED'].includes(s.state)) return null
+    const doneAt = Date.parse(s.mergedAt ?? s.closedAt ?? '')
+    if (askedAt && (!Number.isFinite(doneAt) || doneAt <= askedAt)) return null
     lines.push(`https://github.com/${p.repo}/pull/${p.number} is ${s.state}${s.mergedAt ? ` (merged ${s.mergedAt})` : s.closedAt ? ` (closed ${s.closedAt})` : ''}`)
   }
   return `Free GitHub pre-check: every PR this item is about is finished, so the ask is moot. ${lines.join('; ')}. A new problem after merge (verify, regression) comes in as a new item.`
@@ -69,7 +74,8 @@ export async function precheckPrNeeds(now = Date.now(), lookup = gh) {
         const s = await lookup(p)
         if (s) cache.set(k, s)
       }
-      const ev = closingEvidence(prs, cache)
+      const askedAt = Number(get<{ at: number }>(`select max(at) at from needs_events where need_id = ? and actor = 'source'`, n.id)?.at ?? n.created_at)
+      const ev = closingEvidence(prs, cache, askedAt)
       if (ev) { updateNeed(n.id, { status: 'resolved', evidence: ev }, 'pr-precheck', now); closed++ }
     }
   } finally { if (running === mine) running = 0 }
