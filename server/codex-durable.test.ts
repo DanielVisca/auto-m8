@@ -16,6 +16,7 @@ test('Codex recovery preserves queued attachments, text, usage, and the original
     if (process.argv.includes('login')) { console.log('Logged in using ChatGPT'); process.exit(0) }
     const emit = x => console.log(JSON.stringify(x));
     emit({ type: 'thread.started', thread_id: 'test-thread' });
+    emit({ type: 'item.completed', item: { type: 'error', message: 'Exceeded skills context budget. All skill descriptions were removed and 66 additional skills were not included in the model-visible skills list.' } });
     emit({ type: 'item.completed', item: { type: 'agent_message', text: 'Before restart' } });
     emit({ type: 'item.started', item: { type: 'command_execution', id: 'tool1', command: 'test command' } });
     emit({ type: 'item.completed', item: { type: 'command_execution', id: 'tool1', command: 'test command', aggregated_output: 'ok', exit_code: 0 } });

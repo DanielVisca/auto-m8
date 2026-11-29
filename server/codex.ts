@@ -106,6 +106,7 @@ export function codexTurn(o: { conversationId: string; cwd: string; mode: string
   const started = o.saved?.started ?? Date.now()
   const texts: string[] = [], tools: string[] = []
   let usage: any = null, failed = '', replaying = false, completed = false
+  let skillBudgetWarning = ''
   const publish = (ev: any) => { if (!replaying) l(ev) }
   const model = o.model ? `codex:${o.model}` : 'codex'
   const assistant = (content: any[], uuid?: string) => publish({ type: 'assistant', uuid, message: { id: randomUUID(), role: 'assistant', model, content } })
@@ -135,7 +136,12 @@ export function codexTurn(o: { conversationId: string; cwd: string; mode: string
       tools.push(`web search: ${it.query}`)
       assistant([{ type: 'tool_use', id: it.id, name: 'WebSearch', input: { query: it.query } }])
       result({ type: 'tool_result', tool_use_id: it.id, content: '' })
-    } else if (it.type === 'error') failed = it.message ?? 'error'
+    } else if (it.type === 'error') {
+      const message = it.message ?? 'error'
+      // The CLI emits skill discovery warnings as error items even when the turn succeeds.
+      if (message.startsWith('Exceeded skills context budget.')) skillBudgetWarning = message
+      else failed = message
+    }
   }
   l({ type: 'system', subtype: 'init', model, session_id: o.conversationId })
   const job = durableRun({
@@ -159,7 +165,7 @@ export function codexTurn(o: { conversationId: string; cwd: string; mode: string
   const done = job.done.then(exit => {
       const { code, signal, error, stderr: err } = exit
       const text = texts.join('\n\n')
-      const problem = failed || error || (signal ? `codex interrupted by ${signal}` : '') || (!completed ? err.trim().split('\n').filter(x => !/^\d{4}-\d\d-\d\dT.*(WARN|ERROR) rmcp/.test(x)).slice(-3).join('\n') || `codex exited without completing the turn (code ${code})` : '')
+      const problem = failed || error || (signal ? `codex interrupted by ${signal}` : '') || (!completed ? err.trim().split('\n').filter(x => !/^\d{4}-\d\d-\d\dT.*(WARN|ERROR) rmcp/.test(x)).slice(-3).join('\n') || skillBudgetWarning || `codex exited without completing the turn (code ${code})` : '')
       const capped = !!problem && CODEX_CAP.test(problem)
       if (capped) cappedUntil = Date.now() + codexCapMs(problem!)
       const u = usage ?? {}
