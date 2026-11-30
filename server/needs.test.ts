@@ -1,4 +1,4 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -125,6 +125,10 @@ test('explicit browser gates are tracked and their answer closes only that gate'
 })
 
 test('local collection includes automation and PostHog summaries, excludes its own reviewers and active tasks', () => {
+  // Hermetic: the fixture names the owner, so don't inherit the machine's PERCH_OWNER_NAME.
+  const owner = process.env.PERCH_OWNER_NAME
+  process.env.PERCH_OWNER_NAME = 'Ana'
+  after(() => { if (owner === undefined) delete process.env.PERCH_OWNER_NAME; else process.env.PERCH_OWNER_NAME = owner })
   const path = join(DATA_DIR, 'blocked.jsonl')
   writeFileSync(path, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Needs Ana to sign in before I can continue.' }] } }) + '\n')
   run(`insert into conversations (id, source, title, path, updated_at) values ('local', 'claude', 'Routine', ?, ?)`, path, now - HOUR)
@@ -237,4 +241,12 @@ test('bounded() rejects a hung await so a sweep can finish', async () => {
   const { bounded } = await import('./needs.ts')
   await assert.rejects(bounded(new Promise(() => {}), 20, 'hang'), /hang timed out/)
   assert.equal(await bounded(Promise.resolve(7), 1000, 'ok'), 7)
+})
+
+test('review runs are spread across the day: at most a quarter of the daily budget per 6 hours', () => {
+  run('delete from needs_runs')
+  for (let i = 0; i < 6; i++) run('insert into needs_runs values (?, ?)', `burst-${i}`, now - i * 60_000)
+  reportNeed({ key: 'spread', source: 'chat', title: 'Spread', context: 'needs you' }, now - HOUR)
+  assert.deepEqual(claimNeeds('blocked-by-burst', new Set(), 24, now), [])
+  assert.ok(claimNeeds('after-the-block', new Set(), 24, now + 7 * HOUR).length >= 1)
 })

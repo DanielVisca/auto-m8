@@ -103,7 +103,11 @@ export function claimNeeds(reviewer: string, busy: Set<string>, maxRuns: number,
   let claimed: Need[] = []
   tx(() => {
     if (get('select 1 from needs where lease_until > ?', now)) return
-    if (all('select 1 from needs_runs where started_at > ?', now - 24 * HOUR).length >= maxRuns) return
+    const recent = all<{ started_at: number }>('select started_at from needs_runs where started_at > ? order by started_at desc', now - 24 * HOUR)
+    if (recent.length >= maxRuns) return
+    // Spread the daily budget: on 2026-11-28 all 24 runs went in 3 hours, then nothing ran for ~21h.
+    // Allow at most a quarter of the budget per 6h block (bursts within a block are fine).
+    if (recent.filter(r => r.started_at > now - 6 * HOUR).length >= Math.max(1, Math.ceil(maxRuns / 4))) return
     claimed = all<Need>(`select * from needs where status not in ('resolved', 'dismissed') and next_check_at <= ? order by next_check_at, created_at`, now)
       .filter(n => !n.conversation_id || !busy.has(n.conversation_id)).slice(0, 6)
     if (!claimed.length) return
