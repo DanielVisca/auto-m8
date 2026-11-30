@@ -1236,9 +1236,14 @@ a.button { display: inline-block; background: var(--bg2); border: 1px solid var(
 .board-name:hover, .board-name:focus { border-color: var(--line); }
 .board-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: none; }
 .board-btn { position: relative; }
-.board-menu { min-width: 240px; }
+.board-menu { min-width: 240px; width: min(420px, 90vw); }
 .board-menu .row-flex { gap: 4px; padding: 4px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .board-menu .on { font-weight: 600; color: var(--accent); }
+.board-menu-find { display: flex; gap: 4px; padding: 2px 2px 4px; }
+.board-menu-find input { flex: 1; min-width: 0; font-size: 12px; padding: 3px 6px; }
+.board-menu-find select { font-size: 11px; padding: 2px 4px; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 6px; }
+.board-menu-list { max-height: min(70vh, 640px); overflow-y: auto; }
+.board-menu-group { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 8px 8px 2px; }
 .with-board { display: flex; height: 100%; min-height: 0; min-width: 0; }
 .with-board > * { min-width: 0; min-height: 0; }
 .with-board.side > .with-board-chat { flex: 1 1 auto; min-width: 320px; display: flex; flex-direction: column; }

@@ -6,8 +6,9 @@ import { Canvas } from './Canvas'
 import { BoardPicker } from './BoardPick'
 import { Splitter, useColumnWidth } from './Splitter'
 import { ShareButton, ShareStatus } from './Share'
+import { groupBoards, sortBoards, type BoardSort } from './boardGroups'
 
-export type BoardSummary = { id: string; name: string; about: string | null; pinned: number; updated_at: number; ttl_seconds: number | null; expires_at: number | null; tiles: { id: string; kind: string; title: string; error: string | null }[] }
+export type BoardSummary = { id: string; name: string; about: string | null; pinned: number; updated_at: number; created_at?: number | null; last_used_at?: number | null; opened_at?: number | null; ttl_seconds: number | null; expires_at: number | null; tiles: { id: string; kind: string; title: string; error: string | null }[] }
 export const useBoards = () => useLive<{ boards: BoardSummary[] }>('/api/boards', ['canvas'])
 const useRecent = () => useLive<Conversation[] | { conversations: Conversation[] }>('/api/conversations?limit=40', ['conversations'])
 const recentList = (d: any): Conversation[] => Array.isArray(d) ? d : d?.conversations ?? []
@@ -89,10 +90,17 @@ export function BoardButton({ conversationId }: { conversationId: string }) {
   const { data } = useLive<{ board: { board_id: string; layout: 'side' | 'full' } | null }>(`/api/chat-board/${encodeURIComponent(conversationId)}`, ['canvas'])
   const boards = useBoards().data?.boards ?? []
   const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const [sort, setSortState] = useState<BoardSort>(() => (localStorage.getItem('boardPickerSort') as BoardSort) || 'modified')
+  const setSort = (v: BoardSort) => { setSortState(v); localStorage.setItem('boardPickerSort', v) }
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (!open) return; const f = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false); addEventListener('mousedown', f); return () => removeEventListener('mousedown', f) }, [open])
+  useEffect(() => { if (!open) return; setQ(''); const f = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false); addEventListener('mousedown', f); return () => removeEventListener('mousedown', f) }, [open])
   const cur = data?.board
   const set = (board_id: string | null, layout: 'side' | 'full' = cur?.layout ?? 'side') => { post(`/api/chat-board/${encodeURIComponent(conversationId)}`, { board_id, layout }); setOpen(false) }
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean)
+  const shown = boards.filter(b => { const hay = `${b.name} ${b.about ?? ''} ${b.tiles.map(t => t.title).join(' ')}`.toLowerCase(); return terms.every(t => hay.includes(t)) })
+  const groups = sort === 'grouped' ? groupBoards(shown) : [{ label: '', boards: sortBoards(shown, sort) }]
+  const item = (b: BoardSummary) => <button key={b.id} className={`menu-item ${cur?.board_id === b.id ? 'on' : ''}`} onClick={() => set(b.id)}>{b.name}{b.ttl_seconds != null ? ` · temporary (${duration(b.ttl_seconds)} idle)` : ''}</button>
   return (
     <div className="board-btn" ref={ref}>
       <button className={`icon ${cur ? 'on' : ''}`} title="Show a board with this chat" onClick={() => setOpen(!open)}>▦</button>
@@ -103,7 +111,23 @@ export function BoardButton({ conversationId }: { conversationId: string }) {
             <button className={cur.layout === 'full' ? 'on' : ''} onClick={() => set(cur.board_id, 'full')}>Instead of chat</button>
             <button onClick={() => set(null)}>Hide</button>
           </div>}
-          {boards.map(b => <button key={b.id} className={`menu-item ${cur?.board_id === b.id ? 'on' : ''}`} onClick={() => set(b.id)}>{b.name}{b.ttl_seconds != null ? ` · temporary (${duration(b.ttl_seconds)} idle)` : ''}</button>)}
+          {boards.length > 0 && <div className="board-menu-find">
+            <input autoFocus value={q} placeholder="Search canvases" aria-label="Search canvases" onChange={e => setQ(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Escape') { q ? setQ('') : setOpen(false) } else if (e.key === 'Enter' && groups[0]?.boards[0]) set(groups[0].boards[0].id) }} />
+            <select value={sort} aria-label="Sort canvases" title="Sort canvases" onChange={e => setSort(e.target.value as BoardSort)}>
+              <option value="modified">Modified</option>
+              <option value="created">Created</option>
+              <option value="name">A–Z</option>
+              <option value="grouped">Grouped</option>
+            </select>
+          </div>}
+          <div className="board-menu-list">
+            {groups.map(g => <div key={g.label || '_'}>
+              {g.label && <div className="board-menu-group">{g.label}</div>}
+              {g.boards.map(item)}
+            </div>)}
+            {boards.length > 0 && !shown.length && <div className="muted small pad">No canvas matches “{q}”.</div>}
+          </div>
           {!boards.length && <div className="muted small pad">No boards yet. Ask the agent to make one.</div>}
         </div>
       )}

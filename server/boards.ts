@@ -18,6 +18,8 @@ if (!columns.has('ttl_seconds')) db.exec('alter table boards add column ttl_seco
 if (!columns.has('last_used_at')) db.exec('alter table boards add column last_used_at integer')
 // When you last had it open (the UI reports activity). last_used_at also moves for agent edits.
 if (!columns.has('opened_at')) db.exec('alter table boards add column opened_at integer')
+// When the board was made, for sorting the picker. Older boards: the first chat link, else last update.
+if (!columns.has('created_at')) db.exec('alter table boards add column created_at integer')
 // Every chat that made, showed or edited a board, so Explore can link back to them.
 db.exec(`create table if not exists board_chats (board_id text not null, conversation_id text not null, role text not null, at integer not null, primary key (board_id, conversation_id, role))`)
 export function linkChat(boardId: string, conversationId: string | null | undefined, role: 'created' | 'shown' | 'edited') {
@@ -37,6 +39,8 @@ if (!get('select 1 from board_chats limit 1')) {
   for (const c of all<any>('select conversation_id, board_id from chat_boards')) linkChat(c.board_id, c.conversation_id, 'shown')
 }
 
+run(`update boards set created_at = coalesce((select min(at) from board_chats c where c.board_id = boards.id), updated_at, ?) where created_at is null`, Date.now())
+
 export const PIN_LIMIT = 3
 export const DEFAULT_BOARD_TTL = 24 * 60 * 60
 type Lifetime = { temporary?: boolean; ttl_seconds?: number | null }
@@ -48,7 +52,7 @@ function lifetime(patch: Lifetime, current: number | null = null): number | null
   return patch.ttl_seconds ?? (patch.temporary ? current ?? DEFAULT_BOARD_TTL : current)
 }
 const changed = () => onCanvas.forEach(f => f())
-export type Board = { id: string; name: string; about: string | null; pinned: number; created_by: string | null; updated_at: number; ttl_seconds: number | null; last_used_at: number | null; expires_at: number | null; tiles: { id: string; kind: string; title: string; error: string | null }[] }
+export type Board = { id: string; name: string; about: string | null; pinned: number; created_by: string | null; updated_at: number; ttl_seconds: number | null; last_used_at: number | null; created_at: number | null; expires_at: number | null; tiles: { id: string; kind: string; title: string; error: string | null }[] }
 
 const summary = (t: Tile) => ({ id: t.id, kind: t.kind, title: t.config.title ?? t.config.url ?? (t.kind === 'note' ? String(t.config.text ?? '').slice(0, 40) : t.kind), error: t.error })
 const withExpiry = (b: any) => ({ ...b, expires_at: b.ttl_seconds == null ? null : (b.last_used_at ?? b.updated_at) + b.ttl_seconds * 1000 })
@@ -102,7 +106,7 @@ export function requireCanvas(id: string) {
 export function createBoard(name: string, about?: string, by?: string, options: Lifetime = {}) {
   const ttl = lifetime(options)
   const id = randomUUID()
-  run('insert into boards (id, name, about, created_by, updated_at, ttl_seconds, last_used_at) values (?, ?, ?, ?, ?, ?, ?)', id, name || 'Board', about ?? null, by ?? null, Date.now(), ttl, Date.now())
+  run('insert into boards (id, name, about, created_by, updated_at, ttl_seconds, last_used_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)', id, name || 'Board', about ?? null, by ?? null, Date.now(), ttl, Date.now(), Date.now())
   linkChat(id, by, 'created')
   changed()
   return board(id)!
