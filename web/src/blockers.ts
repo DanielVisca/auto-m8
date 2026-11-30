@@ -3,8 +3,9 @@
 // the server uses it to restart a chat after a sign-in lapse and to flag the lapse in /api/status.
 // Shared by web (Chat, Composer) and server (chat.ts, errors.ts).
 
-export type BlockerKind = 'claude-login' | 'claude-missing' | 'codex-login' | 'mcp-auth' | 'gh-login' | 'posthog-key'
-export type Blocker = { kind: BlockerKind; title: string; detail: string; server?: string }
+export type BlockerKind = 'claude-login' | 'claude-missing' | 'codex-login' | 'mcp-auth' | 'mcp-down' | 'gh-login' | 'posthog-key'
+// server/serverKind/target: the MCP server an mcp-auth or mcp-down blocker is about (as `claude mcp list` names it).
+export type Blocker = { kind: BlockerKind; title: string; detail: string; server?: string; serverKind?: string; target?: string }
 
 // Claude's own wordings for a lapsed sign-in. "Failed to authenticate: OAuth session expired and could
 // not be refreshed" was the common one (302 chat failures in two days) and matched nothing before.
@@ -51,3 +52,42 @@ export function blockerFor(text: string | undefined | null): Blocker | null {
 // a reply quoting one ("Claude prints 'Please run /login'…") is not a failure.
 const ERROR_START = /^(not logged in|invalid api key|failed to authenticate|api error|oauth|error\b|please run \/login|authentication|the [\w .]+ mcp server \([^)]*\) needs)/i
 export const blockerInText = (text: string) => { const t = text.trim(); return t.length < 300 && ERROR_START.test(t) ? blockerFor(t) : null }
+
+// Links only an MCP server can read: host → the servers that read it (matched on the server's name).
+const LINK_SOURCES: { host: RegExp; server: RegExp; label: string }[] = [
+  { host: /(^|\.)slack\.com$/, server: /slack/i, label: 'Slack' },
+  { host: /(^|\.)linear\.app$/, server: /linear/i, label: 'Linear' },
+  { host: /(^|\.)notion\.(so|site)$/, server: /notion/i, label: 'Notion' },
+  { host: /^mail\.google\.com$/, server: /gmail/i, label: 'Gmail' },
+  { host: /^calendar\.google\.com$/, server: /calendar/i, label: 'Google Calendar' },
+  { host: /^(docs|drive|sheets|slides)\.google\.com$/, server: /google drive|gdrive|google docs|google workspace/i, label: 'Google Drive' },
+  { host: /(^|\.)atlassian\.net$/, server: /atlassian|jira|confluence/i, label: 'Atlassian' },
+  { host: /(^|\.)figma\.com$/, server: /figma/i, label: 'Figma' },
+  { host: /(^|\.)sentry\.io$/, server: /sentry/i, label: 'Sentry' },
+  { host: /grafana/, server: /grafana/i, label: 'Grafana' },
+]
+type McpRow = { name: string; status: string; kind?: string; target?: string }
+
+// Before you send: links in the message whose MCP server is set up but not connected right now, so the
+// agent couldn't read them. A source with any connected server is fine; one with no server at all is
+// left alone (auto-m8 may still read it another way). One blocker per server.
+export function linkBlockers(text: string, servers: McpRow[] | undefined): Blocker[] {
+  if (!servers?.length) return []
+  const out: Blocker[] = [], seen = new Set<string>()
+  for (const raw of text.match(/https?:\/\/[^\s<>"')\]]+/g) ?? []) {
+    let host: string
+    try { host = new URL(raw).hostname.toLowerCase() } catch { continue }
+    const src = LINK_SOURCES.find(x => x.host.test(host))
+    if (!src || seen.has(src.label)) continue
+    seen.add(src.label)
+    const mine = servers.filter(s => src.server.test(s.name))
+    if (!mine.length || mine.some(s => s.status === 'connected')) continue
+    const s = mine.find(x => x.status === 'needs-auth' && x.kind !== 'claude.ai') ?? mine.find(x => x.status === 'needs-auth') ?? mine[0]
+    const why = s.status === 'needs-auth' ? 'needs authorizing' : 'is disconnected'
+    const detail = `The agent can’t read this ${src.label} link until it reconnects.`
+    out.push(s.status === 'needs-auth' && s.kind !== 'claude.ai'
+      ? { kind: 'mcp-auth', server: s.name, serverKind: s.kind, target: s.target, title: `${src.label} ${why}`, detail }
+      : { kind: 'mcp-down', server: s.name, serverKind: s.kind, target: s.target, title: `${src.label} ${why}`, detail })
+  }
+  return out
+}

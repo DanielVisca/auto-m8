@@ -1084,7 +1084,7 @@ route('POST', '/api/claude/login', async (_m, req) => {
   return startLogin(loginChanged, settings.sources.find(s => s.id === c?.source)?.configDir)
 })
 // MCP servers that need OAuth (e.g. the Slack plugin): authorize from auto-m8, no /mcp in a terminal.
-onMcpLogin.add(s => { if (s.state === 'done') { resetMcpRows(); track('connection_added', { kind: 'mcp' }) } broadcast('mcp-login') })
+onMcpLogin.add(s => { if (s.state === 'done') { resetMcpRows(); track('connection_added', { kind: 'mcp' }); refreshMcp().then(() => broadcast('status')) } broadcast('mcp-login') })
 route('POST', '/api/mcp/login', async (_m, req) => {
   const server = String((await body(req)).server ?? '')
   if (!/^[\w:. -]{1,80}$/.test(server)) throw new Error('Which MCP server?')
@@ -1094,6 +1094,8 @@ route('POST', '/api/mcp/login/code', async (_m, req) => { const b = await body(r
 route('GET', '/api/mcp/login', async (_m, _req, _res, q) => mcpLogins.get(q?.get('server') ?? '') ?? { state: 'idle' })
 route('POST', '/api/claude/login/code', async (_m, req) => submitCode(String((await body(req)).code ?? '')))
 route('DELETE', '/api/claude/login', () => { cancelLogin(); broadcast('status'); return { ok: true } })
+// Re-check MCP servers only (a link in the composer needs one that looked disconnected).
+route('POST', '/api/mcp/recheck', async () => { const p = refreshMcp(); broadcast('status'); await p; broadcast('status'); return { ok: true, mcp: status.mcp } })
 route('POST', '/api/status/refresh', async () => { await Promise.all([refreshBasics(), refreshMcp()]); broadcast('status'); return { ok: true } })
 route('POST', '/api/posthog/key', async (_m, req) => {
   const { key } = await body(req)

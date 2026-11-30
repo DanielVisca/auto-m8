@@ -2,7 +2,7 @@ import type { BoardPickDetail } from './BoardPick'
 import { BoardButton } from './Boards'
 import { CustomizeItem } from './Layout'
 import { marked } from 'marked'
-import { createContext, memo, startTransition, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { createContext, memo, startTransition, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ConversationDecisions, DecisionStrip } from './Decisions'
 import { DriveNext, SelfDriveButton } from './SelfDrive'
 import { ago, api, cachedThread, loadThread, baseName, post, sendChat, toast, shortPath, useOutbox, titleOf, useLive, shell, type Conversation, type Item, type Term } from './api'
@@ -25,7 +25,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { PR_URL, PrPill, PrRefs, bareRefs, knownPrs, linkPrRefs, type PrKnown } from './PrPill'
 import { agentSender, userBody } from '../../shared/messageOrigin'
 import { BlockerCard, knownBlocker } from './BlockerCard'
-import { blockerFor, blockerInText } from './blockers.ts'
+import { blockerFor, blockerInText, linkBlockers } from './blockers.ts'
 import { traceUi } from './tracing.ts'
 import { groupMessages, NEEDS_LOGIN, shortDuration, workPhases, workPulse, workSummary, type Entry, type Phase, type QueuedMessage, type StepResult, type WorkTurn } from './chatActivity'
 export { agentSender } from '../../shared/messageOrigin'
@@ -931,6 +931,16 @@ function Composer({ id, running, settings, onStarted, onBtw, compact, conv, show
   const research = (q: string) => window.dispatchEvent(new CustomEvent('perch-research', { detail: q }))
   const [opt, setOpt] = useState<{ brief: string; direction: string; iterations: number; target: string } | null>(null)
   const [shared, setShared] = useSharedDraft(id)
+  // Links that need an MCP server (Slack, Linear, Notion…) that isn't connected: warn before you send
+  // and offer the reconnect. MCP status is only checked now and then, so check it again first.
+  const linkText = useDeferredValue(text + '\n' + shared.map(x => x.url ?? '').join('\n'))
+  const linkBlocks = useMemo(() => linkBlockers(linkText, connSt?.mcp?.servers), [linkText, connSt?.mcp])
+  const rechecked = useRef(0)
+  useEffect(() => {
+    if (!linkBlocks.length || connSt?.mcpChecking || Date.now() - (connSt?.mcp?.checkedAt ?? 0) < 120_000 || Date.now() - rechecked.current < 120_000) return
+    rechecked.current = Date.now()
+    post('/api/mcp/recheck', {}).catch(() => {})
+  }, [linkBlocks.length, connSt?.mcp?.checkedAt]) // eslint-disable-line
   // Attached images: click a thumbnail to see it large above the box, keep typing, step through them.
   const [viewKey, setViewKey] = useState<string | null>(null)
   const [viewBig, setViewBig] = useState(false)
@@ -1124,6 +1134,7 @@ function Composer({ id, running, settings, onStarted, onBtw, compact, conv, show
         </div>
       )}
       {preBlock && !shownInThread && <BlockerCard blocker={preBlock} convId={id} compact={compact} />}
+      {linkBlocks.map(b => <BlockerCard key={b.server} blocker={b} convId={id} compact={compact} />)}
       {dragOver && <div className="drop-hint">Drop images, files, links, PRs or text to share them with the agent</div>}
       {viewing && (
         <div className={`attach-viewer${viewBig ? ' big' : ''}`} tabIndex={-1}

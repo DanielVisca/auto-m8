@@ -18,7 +18,7 @@ async function runInTerminal(cmd: string, title: string, convId?: string | null)
   else dispatchEvent(new CustomEvent('perch:terminal', { detail: { cmd, title } }))
 }
 
-const NAMES: Record<BlockerKind, string> = { 'claude-login': 'Claude', 'claude-missing': 'Claude Code', 'codex-login': 'Codex', 'mcp-auth': '', 'gh-login': 'GitHub', 'posthog-key': 'PostHog' }
+const NAMES: Record<BlockerKind, string> = { 'claude-login': 'Claude', 'claude-missing': 'Claude Code', 'codex-login': 'Codex', 'mcp-auth': '', 'mcp-down': '', 'gh-login': 'GitHub', 'posthog-key': 'PostHog' }
 
 // Is this connection working now? undefined while perch hasn't checked yet.
 function connectedNow(b: Blocker, st: any, local: any, mcp?: any): boolean | undefined {
@@ -29,6 +29,7 @@ function connectedNow(b: Blocker, st: any, local: any, mcp?: any): boolean | und
     case 'gh-login': return st?.gh ? !!st.gh.ok : undefined
     case 'posthog-key': return st?.posthog ? !!st.posthog.hasKey && st.posthog.ok !== false : undefined
     case 'mcp-auth': return mcp?.state === 'done' || st?.mcp?.servers?.some((s: any) => s.name === b.server && s.status === 'connected') || undefined
+    case 'mcp-down': return st?.mcp?.servers?.some((s: any) => s.name === b.server && s.status === 'connected') || undefined
   }
 }
 
@@ -54,7 +55,16 @@ function startFix(b: Blocker, convId?: string | null) {
   if (b.kind === 'gh-login') return runInTerminal('gh auth login --web', 'Sign in to GitHub', convId)
   if (b.kind === 'claude-missing') return runInTerminal('curl -fsSL https://claude.ai/install.sh | bash', 'Install Claude Code', convId)
   if (b.kind === 'mcp-auth') return post('/api/mcp/login', { server: b.server })
+  if (b.kind === 'mcp-down') return reconnectMcp(b)
   openSettings()
+}
+
+// A disconnected MCP server: a claude.ai connector reconnects on claude.ai; a remote server whose
+// sign-in lapsed signs in again; any server is then checked again, which is the retry for a local one.
+function reconnectMcp(b: Blocker) {
+  if (b.serverKind === 'claude.ai') window.open('https://claude.ai/settings/connectors', '_blank')
+  else if (/^https?:/.test(b.target ?? '')) post('/api/mcp/login', { server: b.server }).catch(() => {})
+  return post('/api/mcp/recheck', {})
 }
 
 export function BlockerCard({ blocker, convId, resend, compact }: Props) {
@@ -87,7 +97,7 @@ export function BlockerCard({ blocker, convId, resend, compact }: Props) {
   // Mid sign-in, status can still read "logged in" (an expired session does): don't go green until it finishes.
   const midSignIn = blocker.kind === 'claude-login' && started && !sent
   const connected = !midSignIn && (!!(blocker.kind === 'claude-login' && sent && !/Codex/.test(sent)) || connectedNow(blocker, st, local, mcp) === true)
-  const name = blocker.kind === 'mcp-auth' ? serverLabel(blocker.server!) : NAMES[blocker.kind]
+  const name = blocker.kind === 'mcp-auth' || blocker.kind === 'mcp-down' ? serverLabel(blocker.server!) : NAMES[blocker.kind]
 
   if (connected) {
     const extras = optional(st, local, blocker.kind).filter(x => !(x.kind === 'mcp-auth' && x.server === blocker.server))
@@ -138,6 +148,15 @@ export function BlockerCard({ blocker, convId, resend, compact }: Props) {
       if (started && mcp?.state === 'waiting' && mcp.url) body = <div className="small">Approve it in your browser · <a href={mcp.url} target="_blank" rel="noreferrer">open the sign-in page</a></div>
       else if (started && mcp?.state === 'failed') body = <div className="small bad">Didn’t finish: {mcp.error}</div>
       break
+    case 'mcp-down': {
+      const checking = !!st?.mcpChecking
+      const still = started && !checking && st?.mcp?.servers?.find((s: any) => s.name === blocker.server)
+      primary = <button className="primary small" disabled={checking} onClick={() => { setStarted(true); startFix(blocker, convId); setTimeout(reload, 500) }}>
+        {checking ? 'Checking…' : started ? 'Try again' : 'Reconnect'}</button>
+      if (started && blocker.serverKind === 'claude.ai') body = <div className="small">Reconnect {name} on claude.ai, then press Try again.</div>
+      else if (still && still.status !== 'connected') body = <div className="small bad">{name} still isn’t connected ({still.status}{blocker.target ? ` · ${blocker.target}` : ''}).</div>
+      break
+    }
     case 'posthog-key':
       primary = <span className="row-flex" style={{ gap: 6 }}>
         <input type="password" value={key} onChange={e => setKey(e.target.value)} placeholder="phx_…" style={{ width: 180 }} />
