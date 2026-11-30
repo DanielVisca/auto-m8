@@ -44,7 +44,7 @@ function fixture(lastModel = '') {
     wantsCodex: (_tier: string, ok: boolean, hot: boolean) => ({ codex: ok && (s.cover || s.capped || hot), why: 'test cap' }),
     contextTokens: () => 0, isCorrection: () => false,
     // The real check and cooldown; each fixture is its own chat as far as the cooldown can tell.
-    runCorrectionFor: ((n: number) => (id: string, text: string) => runCorrectionFor(`${id}#${n}`, text))(++fixtures),
+    replyCorrection: ((n: number) => (id: string, text: string) => runCorrectionFor(`${id}#${n}`, text))(++fixtures),
     selectRace: () => null, raceInstruction: () => '\n\n<perch-auto-race>Scope and launch the race.</perch-auto-race>',
     cloudFallback: null, emit: (_c: any, ev: any) => events.push(ev), setState: (_c: any, state: string) => { c.state = state },
     start: () => { c.proc = runner }, startTurn: (_id: string, _prompt: string, meta: any) => { lastModel = meta.model ?? '' }, snapshot: async () => {}, turnEvent() {},
@@ -398,7 +398,9 @@ test('the local-model fallback finishes through the Claude result path, which ru
   const chat = readFileSync(new URL('./chat.ts', import.meta.url), 'utf8')
   assert.match(chat, /local \? agentEnv\(c\.engine\)/)
   const resultPath = chat.slice(chat.indexOf("if (ev.type === 'result') {"), chat.indexOf('function exited('))
-  assert.match(resultPath, /runCorrectionFor\(c\.id, ev\.result\)/)
+  assert.match(resultPath, /replyCorrection\(c\.id, ev\.result\)/)
+  // Both run every reply check: the run hand-off (replycheck.ts) and read coverage (coverage.ts).
+  assert.match(chat, /const replyCorrection = .*runCorrectionFor\(id, text\), coverageCorrectionFor\(id, text\)/)
   const codexDone = chat.slice(chat.indexOf('t.done.then('), chat.indexOf('export function interrupt'))
-  assert.match(codexDone, /runCorrectionFor\(c\.id, r\.text\)/)
+  assert.match(codexDone, /replyCorrection\(c\.id, r\.text\)/)
 })
