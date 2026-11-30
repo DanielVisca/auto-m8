@@ -53,7 +53,7 @@ export const clearGhRateLimits = () => { for (const k of Object.keys(limitedUnti
 // Calls per perch module per hour: which part of perch spends GitHub's budget. Kept in memory for a
 // week and written to gh_usage every minute, so a restart no longer wipes the history and the peaks
 // stay visible (before, /api/github/budget only ever showed the hours since the last restart).
-type Tally = { calls: number; failed: number; limited: number; skipped: number; byResource: Record<string, number> }
+type Tally = { calls: number; failed: number; limited: number; skipped: number; byResource: Record<string, number>; byFn?: Record<string, number> }
 const usage = new Map<number, Map<string, Tally>>()
 const HOUR = 3600_000
 const KEEP_HOURS = 7 * 24
@@ -80,19 +80,24 @@ export function flushGhUsage() {
 setInterval(flushGhUsage, 60_000).unref?.()
 process.once('beforeExit', flushGhUsage)
 function callerOf(stack = new Error().stack ?? ''): string {
+  return callerAndFn(stack).caller
+}
+// The module and the function in it that made the call ("shepherd", "snapshots"): which loop in a
+// module spends the budget, not just which file.
+function callerAndFn(stack = new Error().stack ?? ''): { caller: string; fn: string } {
   for (const line of stack.split('\n').slice(1)) {
     const f = line.match(/\/server\/([\w.-]+)\.ts:/)?.[1]
-    if (f && f !== 'gh') return f
+    if (f && f !== 'gh') return { caller: f, fn: line.match(/at (?:async )?(?:[\w$]+\.)?([\w$<>]+) \(/)?.[1] ?? '?' }
   }
-  return 'other'
+  return { caller: 'other', fn: '?' }
 }
-function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' | 'skipped') {
+function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' | 'skipped', fn?: string) {
   const h = Math.floor(Date.now() / HOUR) * HOUR
   if (!usage.has(h)) { usage.set(h, new Map()); for (const k of usage.keys()) if (k < h - KEEP_HOURS * HOUR) usage.delete(k) }
   const m = usage.get(h)!
   const t = m.get(caller) ?? { calls: 0, failed: 0, limited: 0, skipped: 0, byResource: {} }
   if (kind === 'skipped') t.skipped++
-  else { t.calls++; t.byResource[r] = (t.byResource[r] ?? 0) + 1; if (kind === 'failed') t.failed++; if (kind === 'limited') { t.failed++; t.limited++ } }
+  else { t.calls++; t.byResource[r] = (t.byResource[r] ?? 0) + 1; if (fn) (t.byFn ??= {})[fn] = (t.byFn[fn] ?? 0) + 1; if (kind === 'failed') t.failed++; if (kind === 'limited') { t.failed++; t.limited++ } }
   m.set(caller, t)
   dirty.add(`${h}|${caller}`)
 }
@@ -173,7 +178,7 @@ function startProbing() {
 // is skipped without calling GitHub, a rate-limit answer pauses that budget until its reset, and
 // each call is counted against the perch module that made it.
 export async function ghExec(args: string[], opts: { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv } = {}): Promise<{ stdout: string; stderr: string }> {
-  const r = resourceOf(args), caller = callerOf()
+  const r = resourceOf(args), { caller, fn } = callerAndFn()
   startProbing()
   const until = r === 'none' ? 0 : ghLimited(r)
   if (until) {
@@ -183,7 +188,7 @@ export async function ghExec(args: string[], opts: { timeout?: number; maxBuffer
   try {
     // Timed as a span by latency.ts's subprocess instrumentation ("gh api graphql").
     const out = await exec('gh', args, opts as any)
-    tally(caller, r, 'ok')
+    tally(caller, r, 'ok', fn)
     return { stdout: String(out.stdout), stderr: String(out.stderr) }
   } catch (e: any) {
     const said = `${e?.stderr ?? ''} ${e?.stdout ?? ''} ${e?.message ?? ''}`
