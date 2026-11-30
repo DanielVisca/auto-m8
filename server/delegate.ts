@@ -89,6 +89,7 @@ export async function start(input: { parent: string; brief: string; name?: strin
   return { id, child, worktree: wt?.dir ?? null, branch: wt?.branch ?? null, repo: wt?.repo ?? null }
 }
 
+export const REPORT_HOLD_MS = 3000
 const following = new Set<string>()
 function follow(id: string) {
   if (following.has(id)) return
@@ -100,7 +101,14 @@ function follow(id: string) {
     if (ev.parent_tool_use_id) return
     if (ev.type === 'perch_user') text = ''
     if (ev.type === 'stream_event' && ev.event?.delta?.type === 'text_delta') text += ev.event.delta.text
-    if (ev.type === 'result') report(id, String(ev.result ?? text ?? ''), !!ev.is_error)
+    // Hold the report a moment: a reply check (replycheck.ts, coverage.ts) may send the helper back to
+    // fix its reply 1.5 s after the turn ends. If it's working again, its next result is the report,
+    // so the parent never acts on the unchecked one (2026-11-30: a verdict from 200 of 1,801 lines
+    // reached the parent before the coverage correction did).
+    if (ev.type === 'result') {
+      const said = String(ev.result ?? text ?? ''), failed = !!ev.is_error
+      setTimeout(() => { if (chats.get(d0.child)?.state !== 'running') report(id, said, failed) }, REPORT_HOLD_MS).unref?.()
+    }
     if (ev.type === 'perch_error') report(id, `The helper stopped: ${String(ev.message ?? 'unexpectedly').slice(0, 500)}`, true)
   }, { background: true })
 }
