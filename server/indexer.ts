@@ -282,7 +282,9 @@ try { db.exec('alter table prs add column gone_at integer') } catch {}
 // An open PR is re-read as often as it moves: every tick if it changed in the last hour, every 5
 // minutes if in the last day, otherwise every 30. Re-reading all ~220 open PRs every minute was the
 // biggest GitHub caller (~560 calls/hour) while most hadn't changed in days; the shepherd and the PR
-// sidebar keep your own active PRs fresh on their own timers.
+// sidebar keep your own active PRs fresh on their own timers. Closed PRs are re-read every 6 hours
+// (in case one reopens) and merged ones once a day (a title edit): ~870 of them every 10 minutes
+// was another ~210 calls/hour for PRs that had finished.
 const due = (t: string) => {
   const now = Date.now()
   return `(${t}.fetched_at is null or ${t}.updated_at is null
@@ -295,9 +297,9 @@ export async function syncPrs() {
   const urls = all<{ url: string }>(`
     select distinct cp.url from conversation_prs cp join conversations c on c.id = cp.conversation_id
     left join prs p on p.url = cp.url
-    where c.updated_at > ? and (p.fetched_at is null or p.fetched_at < ? or (p.state = 'OPEN' and ${due('p')})) and (p.gone_at is null or p.gone_at < ?)
+    where c.updated_at > ? and (p.fetched_at is null or p.state is null or (p.state = 'OPEN' and ${due('p')}) or (p.state = 'CLOSED' and p.fetched_at < ?) or (p.state = 'MERGED' and p.fetched_at < ?)) and (p.gone_at is null or p.gone_at < ?)
     union select url from prs where authored = 1 and (state is null or (state = 'OPEN' and ${due('prs')})) and (gone_at is null or gone_at < ?)`,
-    Date.now() - 30 * 86400_000, Date.now() - 600_000, Date.now() - 86400_000, Date.now() - 86400_000).map(r => r.url)
+    Date.now() - 30 * 86400_000, Date.now() - 6 * 3600_000, Date.now() - 86400_000, Date.now() - 86400_000, Date.now() - 86400_000).map(r => r.url)
   if (!urls.length) return
   const { prs, missing, failed } = await prBatch(urls,
     'title state isDraft reviewDecision updatedAt baseRefName headRefName commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }')
