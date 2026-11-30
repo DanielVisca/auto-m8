@@ -279,13 +279,24 @@ export async function syncTasks() {
 // know (deleted, a repo you lost access to, a number misread from a transcript) no longer sinks its
 // batch: the others update, and it is marked gone so it isn't asked for again for a day.
 try { db.exec('alter table prs add column gone_at integer') } catch {}
+// An open PR is re-read as often as it moves: every tick if it changed in the last hour, every 5
+// minutes if in the last day, otherwise every 30. Re-reading all ~220 open PRs every minute was the
+// biggest GitHub caller (~560 calls/hour) while most hadn't changed in days; the shepherd and the PR
+// sidebar keep your own active PRs fresh on their own timers.
+const due = (t: string) => {
+  const now = Date.now()
+  return `(${t}.fetched_at is null or ${t}.updated_at is null
+    or (${t}.updated_at > ${now - 3600_000})
+    or (${t}.updated_at > ${now - 86400_000} and ${t}.fetched_at < ${now - 5 * 60_000})
+    or ${t}.fetched_at < ${now - 30 * 60_000})`
+}
 export async function syncPrs() {
   if (ghOffline()) return
   const urls = all<{ url: string }>(`
     select distinct cp.url from conversation_prs cp join conversations c on c.id = cp.conversation_id
     left join prs p on p.url = cp.url
-    where c.updated_at > ? and (p.fetched_at is null or p.fetched_at < ? or p.state = 'OPEN') and (p.gone_at is null or p.gone_at < ?)
-    union select url from prs where authored = 1 and (state = 'OPEN' or state is null) and (gone_at is null or gone_at < ?)`,
+    where c.updated_at > ? and (p.fetched_at is null or p.fetched_at < ? or (p.state = 'OPEN' and ${due('p')})) and (p.gone_at is null or p.gone_at < ?)
+    union select url from prs where authored = 1 and (state is null or (state = 'OPEN' and ${due('prs')})) and (gone_at is null or gone_at < ?)`,
     Date.now() - 30 * 86400_000, Date.now() - 600_000, Date.now() - 86400_000, Date.now() - 86400_000).map(r => r.url)
   if (!urls.length) return
   const { prs, missing, failed } = await prBatch(urls,
