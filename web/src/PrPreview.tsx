@@ -5,9 +5,10 @@ import { ago, useLive } from './api'
 import { Markdown } from './Chat'
 import { Brand, sourceBrand } from './Brand'
 import { AgentRows, usePrAgents } from './Agents'
+import { openPr } from './PrPill'
 
 // inPage: on the PR's own page, which already shows the title, the agents and the conversations.
-export function PrPreviewCard({ url, inPage, brief, reason }: { url: string; inPage?: boolean; brief?: { title?: string; author?: string }; reason?: { label: string; text: string } }) {
+export function PrPreviewCard({ url, inPage, brief, reason }: { url: string; inPage?: boolean; brief?: { title?: string; author?: string; state?: string }; reason?: { label: string; text: string } }) {
   // Paints the last copy of this PR at once (browser cache), then swaps in GitHub's answer when it lands.
   const { data: cached, error, loading, stale } = useLive<any>(`/api/pr/preview?url=${encodeURIComponent(url)}`)
   const p = stale ? undefined : cached
@@ -15,24 +16,32 @@ export function PrPreviewCard({ url, inPage, brief, reason }: { url: string; inP
   // Title and owner show at once from the brief the pill already holds (fetched only when there is none); the rest fills in.
   const [fetched, setFetched] = useState<any>(null)
   useEffect(() => { if (brief?.author) return; let live = true; fetch(`/api/pr/brief?url=${encodeURIComponent(url)}`).then(r => r.ok ? r.json() : null).then(d => live && setFetched(d)).catch(() => {}); return () => { live = false } }, [url, brief?.author])
-  const b = brief?.author ? brief : fetched
+  const b: { title?: string; author?: string; state?: string } | null = brief?.author ? brief : (fetched?.title ? fetched : brief ?? null)
   // Why it is in the list it was hovered from, first thing on the card; with red CI, which checks failed.
   const failing: string[] = p?.checks?.failing ?? []
   const why = reason?.text ? <div className="pr-card-why small"><b>{reason.label}:</b> {reason.text}{/CI is red/i.test(reason.text) && failing.length ? <span className="muted"> · failing: {failing.slice(0, 3).join(', ')}{failing.length > 3 ? ` +${failing.length - 3}` : ''}</span> : null}</div> : null
-  if (error && !p) return <div className="pr-card muted small">{why}{error}</div>
+  // Why it isn't fresh (GitHub's limit spent, GitHub unreachable) sits on top; whatever auto-m8 already has stays below it.
+  const warn = (p?.refreshError ?? (!p ? error : null)) as string | null
+  const banner = warn ? <div className="pr-card-warn small">⚠ {warn}</div> : null
+  // The title opens the PR on GitHub, so the card is still a way there when nothing else could load.
+  const title = (t: string) => <a className="pr-card-title" href={url} onClick={e => { e.preventDefault(); openPr(url) }} title="Open on GitHub"><b>{t}</b></a>
   if (!p) return (
     <div className="pr-card">
+      {banner}
       {why}
-      {b?.title && !inPage && <div className="pr-card-head"><b>{b.title}</b></div>}
+      {!inPage && <div className="pr-card-head">{title(b?.title ?? url.replace(/^https:\/\/github\.com\//, ''))}</div>}
       {b?.author && <div className="pr-owner small"><Avatar login={b.author} /><span>opened by <b>{b.author}</b></span></div>}
-      <div className="muted small">Loading the rest…</div>
+      {b?.state && <div className="pr-pills small"><span className={`pr-pill st-${b.state}`}>{b.state}</span></div>}
+      {!error && <div className="muted small">Loading the rest…</div>}
+      {error && !inPage && <a className="muted small" href={url} onClick={e => { e.preventDefault(); openPr(url) }}>Open on GitHub ↗</a>}
     </div>)
   const blocking = (p.reviews ?? []).filter((r: any) => r.state === 'CHANGES_REQUESTED')
   const chk = p.checks.failing.length ? 'bad' : p.checks.state === 'SUCCESS' ? 'ok' : 'pending'
   return (
     <div className="pr-card">
+      {banner}
       {why}
-      {!inPage && <div className="pr-card-head"><b className="grow">{p.title}</b><Freshness loading={loading} fetchedAt={p.fetchedAt} error={error} hasData /></div>}
+      {!inPage && <div className="pr-card-head"><span className="grow">{title(p.title)}</span><Freshness loading={loading} fetchedAt={p.fetchedAt} error={error ?? p.refreshError} hasData /></div>}
       {p.author && <div className="pr-owner small"><Avatar login={p.author} /><span>opened by <b>{p.author}</b></span></div>}
       <div className="pr-pills small">
         <span className={`pr-pill st-${p.state}`}>{p.state}</span>

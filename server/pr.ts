@@ -22,6 +22,7 @@ import { codeRoots, settings } from './settings.ts'
 import { randomUUID } from 'node:crypto'
 import { checkContextFields, checkContexts, summarizeChecks, ghExec } from './gh.ts'
 import { deployFor } from './deploys.ts'
+import { friendly } from './errors.ts'
 
 const exec = promisify(execFile)
 db.exec(`create table if not exists snoozes (key text primary key, until integer, reason text)`)
@@ -165,16 +166,24 @@ export async function deepAudit(url: string) {
 // Review bots post HTML (severity badges, details blocks): keep the words, drop the markup.
 const readable = (s: any) => String(s ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/<img[^>]*alt="([^"]*)"[^>]*>/gi, '$1').replace(/<\/?(a|details|summary|br|p|div|span|sub|sup)[^>]*>/gi, ' ').replace(/<[^>]+>/g, '').replace(/[ \t]+/g, ' ').trim()
 const previewCache = new Map<string, { at: number; data: any }>()
+// The last good preview of each PR also lives on disk, so a restart followed by GitHub's limit running
+// out (or GitHub being unreachable) still shows what auto-m8 last knew, with the reason it is not fresh.
+db.exec(`create table if not exists pr_previews (url text primary key, at integer, data text)`)
+const savedPreview = (url: string): { at: number; data: any } | undefined => {
+  const r = get<any>('select at, data from pr_previews where url = ?', url)
+  try { return r ? { at: r.at, data: JSON.parse(r.data) } : undefined } catch { return undefined }
+}
 // Stale-while-revalidate lives in the browser (it paints its last copy, then swaps in this answer).
 // Here: answers younger than maxAge are reused, and concurrent views of one PR share one GitHub call.
 const previewInflight = new Map<string, Promise<any>>()
 export async function preview(url: string, maxAge = 300_000) {
-  const hit = previewCache.get(url)
+  const hit = previewCache.get(url) ?? savedPreview(url)
   if (hit && Date.now() - hit.at < maxAge) return withConversations(hit.data)
   let p = previewInflight.get(url)
   if (!p) { p = readPreview(url).finally(() => previewInflight.delete(url)); previewInflight.set(url, p) }
   // GitHub's budget spent or GitHub unreachable: the last preview beats an error card.
-  try { return withConversations(await p) } catch (e) { if (hit) return withConversations(hit.data); throw e }
+  // refreshError says why it is not fresh; the card shows it as a banner above the last copy.
+  try { return withConversations(await p) } catch (e) { if (hit) return { ...withConversations(hit.data), refreshError: friendly(e, 'Refreshing this PR').message }; throw e }
 }
 async function readPreview(url: string) {
   const pr = parse(url)
@@ -207,6 +216,7 @@ async function readPreview(url: string) {
       .map((r: any) => ({ author: r.author?.login, state: r.state, body: String(r.body ?? '').slice(0, 1500), at: r.submittedAt })),
   }
   previewCache.set(url, { at: data.fetchedAt, data })
+  run('insert or replace into pr_previews (url, at, data) values (?, ?, ?)', url, data.fetchedAt, JSON.stringify(data))
   return data
 }
 // Conversations about this PR, from every source perch indexes; fresh each time (cheap, local).
