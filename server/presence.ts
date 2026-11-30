@@ -18,7 +18,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
-import { all } from './db.ts'
+import { all, get } from './db.ts'
 import { posthogFetch } from './indexer.ts'
 import { settings } from './settings.ts'
 import { ghExec, ghPressure } from './gh.ts'
@@ -51,10 +51,35 @@ const bare = (login = '') => login.replace(/\[bot\]$/, '')
 const parse = (url: string) => { const m = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/); return m ? { owner: m[1], repo: m[2], number: Number(m[3]) } : null }
 
 // ---------- GitHub: labels, 👀, reviews and recent comments, 12 PRs per query ----------
-async function github(urls: string[]): Promise<Map<string, GhPr>> {
+// Each PR is re-read as often as it can change: every minute while it's active (a 👀, a comment or
+// review in the last 30 minutes, or the indexer/sidebar saw it move since our last read), every 5
+// minutes otherwise, hourly once merged or closed. Re-reading all ~60 PRs every minute was ~400
+// GitHub calls an hour, mostly for PRs nobody had touched.
+const ghCache = new Map<string, { at: number; pr: GhPr }>()
+function dueForRead(url: string, now: number): boolean {
+  const c = ghCache.get(url)
+  if (!c) return true
+  if (c.pr.state !== 'OPEN') return now - c.at > 3600_000
+  const active = c.pr.eyes.length > 0 || [...c.pr.comments, ...c.pr.reviews].some(x => now - x.at < 30 * 60_000)
+  const moved = (get<{ updated_at: number | null }>('select updated_at from prs where url = ?', url)?.updated_at ?? 0) > c.at
+  return active || moved ? now - c.at > 50_000 : now - c.at > 5 * 60_000
+}
+async function github(wanted: string[]): Promise<Map<string, GhPr>> {
+  const now = Date.now()
+  const urls = wanted.filter(u => dueForRead(u, now))
+  const fresh = await readGithub(urls)
+  for (const [u, pr] of fresh) ghCache.set(u, { at: now, pr })
+  for (const u of ghCache.keys()) if (!wanted.includes(u) && now - ghCache.get(u)!.at > 86400_000) ghCache.delete(u)
+  const out = new Map<string, GhPr>()
+  for (const u of wanted) { const c = ghCache.get(u); if (c) out.set(c.pr.url, c.pr) }
+  return out
+}
+// Keyed by the url asked for (GitHub's own url can differ in case or after a repo rename).
+async function readGithub(urls: string[]): Promise<Map<string, GhPr>> {
   const out = new Map<string, GhPr>()
   for (let i = 0; i < urls.length; i += 12) {
-    const chunk = urls.slice(i, i + 12).map(parse).filter(Boolean) as { owner: string; repo: string; number: number }[]
+    const asked = urls.slice(i, i + 12).filter(u => parse(u))
+    const chunk = asked.map(parse) as { owner: string; repo: string; number: number }[]
     const q = `query { ${chunk.map((p, j) => `p${j}: repository(owner: ${JSON.stringify(p.owner)}, name: ${JSON.stringify(p.repo)}) { pullRequest(number: ${p.number}) {
       url state headRefOid labels(first: 20) { nodes { name } }
       reactions(content: EYES, last: 10) { nodes { createdAt user { login avatarUrl } } }
@@ -66,7 +91,7 @@ async function github(urls: string[]): Promise<Map<string, GhPr>> {
       for (const k of Object.keys(d)) {
         const p = d[k]?.pullRequest
         if (!p) continue
-        out.set(p.url, {
+        out.set(asked[Number(k.slice(1))] ?? p.url, {
           url: p.url, headRefOid: p.headRefOid, state: p.state, labels: p.labels.nodes.map((l: any) => l.name),
           eyes: p.reactions.nodes.filter((r: any) => r.user).map((r: any) => ({ login: bare(r.user.login), avatar: r.user.avatarUrl, at: Date.parse(r.createdAt) })),
           reviews: p.reviews.nodes.filter((r: any) => r.author).map((r: any) => ({ login: bare(r.author.login), avatar: r.author.avatarUrl, state: r.state, at: Date.parse(r.submittedAt), oid: r.commit?.oid ?? null })),
