@@ -42,6 +42,7 @@ import { machineLine, maxHelpers, ownerName, possessive } from './owner.ts'
 import { posthogKey } from './keychain.ts'
 import { runCorrectionFor } from './replycheck.ts'
 import { coverageCorrectionFor, noteEvent as noteCoverage } from './coverage.ts'
+import { noteEvent as noteGrounding, recordReply as recordGrounding } from './grounding.ts'
 import { agentSender, QUEUED, stampPrompt } from '../shared/messageOrigin.ts'
 import { MCP_SERVER, mcpTool } from '../shared/brand.ts'
 import { raceInstruction, selectRace } from './autorace.ts'
@@ -144,6 +145,7 @@ function emit(c: Chat, ev: ChatEvent) {
   if (ev.type === 'perch_notice') run('insert into chat_notices (conversation_id, at, text) values (?, ?, ?)', c.id, Date.now(), String(ev.text))
   if (c.state === 'running' || ev.type === 'perch_user') c.turn.push(ev)
   if (ev.type === 'assistant' || ev.type === 'user') try { noteCoverage(c.id, c.cwd, ev) } catch {} // what it has read (coverage.ts)
+  if (ev.type === 'assistant' || ev.type === 'user' || ev.type === 'perch_user') try { noteGrounding(c.id, ev) } catch {} // tool calls and results, for claim grounding (grounding.ts)
   for (const l of c.listeners) l(ev)
 }
 
@@ -332,6 +334,8 @@ function attach(c: Chat, pid: number, offset: number): Runner {
         } else if (!ev.is_error && connStatus.claudeAuthLapse && !isCodex(c.engine) && !isLocal(c.engine)) { connStatus.claudeAuthLapse = undefined; onAuthLapse.forEach(f => f()) }
         // The reply told the user to run a command in their terminal: send the agent one correction.
         // Or it drew conclusions from a file it mostly hadn't read (coverage.ts).
+        // Every claim in the reply, checked against the research in the trace (grounding.ts; measures only).
+        if (!ev.is_error && typeof ev.result === 'string') try { recordGrounding(c.id, c.cwd, ev.result) } catch (e: any) { console.error('grounding:', e?.message) }
         const fix = c.context && !ev.is_error && typeof ev.result === 'string' ? replyCorrection(c.id, ev.result) : null
         if (fix) setTimeout(() => { if (c.state === 'idle') send({ id: c.id, prompt: fix, resume: true }) }, 1500).unref?.()
       }

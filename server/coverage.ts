@@ -235,6 +235,8 @@ export function coverageCorrectionFor(chatId: string, reply: string, now = Date.
 }
 
 export function forgetChat(chatId: string) { ledgers.delete(chatId) }
+// The lines each file has shown this chat so far (grounding.ts checks claims against them).
+export const readRanges = (chatId: string): Map<string, Range[]> => new Map([...(ledgers.get(chatId)?.files ?? new Map())].map(([f, r]) => [f, merge(r)]))
 
 // For /api/grounding: how often conclusion-shaped replies leaned on partly read files.
 export function groundingStats(sinceMs: number) {

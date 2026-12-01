@@ -140,6 +140,7 @@ import { endTrace, report as latencyReport, routeOf, runInTrace, startLatency, s
 import { query as traceQuery, recordClient, startTraceStore } from './tracestore.ts'
 import { ghUsage } from './gh.ts'
 import { groundingStats } from './coverage.ts'
+import { claimsFor, claimStats } from './grounding.ts'
 import * as kits from './kits.ts'
 const importsMs = performance.now() // every module above has loaded and run its top level by here
 startStallProfiler().catch(e => console.error('stall profiler', e)) // before startup work, so boot stalls are explained too
@@ -566,7 +567,8 @@ route('GET', '/api/profile/:id/status', async m => { const p = profiles().find(x
 route('POST', '/api/profile/:id/enable', async (m, req) => { const on = (await body(req)).on !== false; saveProfiles(ps => ps.map(p => p.id === m[1] ? { ...p, enabled: on } : p)); return { ok: true } })
 route('POST', '/api/skills/:name/carry', async (m, req) => carrySkill(decodeURIComponent(m[1]), String((await body(req)).to ?? '')))
 route('POST', '/api/skills/import', async (_m, req) => importSkill((await body(req)) as any))
-route('GET', '/api/grounding', async (_m, _req, _res, q) => groundingStats(Date.now() - Number(q?.get('days') ?? 7) * 86_400_000))
+route('GET', '/api/grounding', async (_m, _req, _res, q) => { const since = Date.now() - Number(q?.get('days') ?? 7) * 86_400_000; return { ...groundingStats(since), claims: claimStats(since) } })
+route('GET', '/api/grounding/claims', async (_m, _req, _res, q) => claimsFor(String(q?.get('id') ?? ''), Number(q?.get('limit') ?? 200)))
 route('GET', '/api/runtimes', async (_m, _req, _res, q) => ({ text: await describeRuntimes(q?.get('task') ?? undefined, { repoOwner: q?.get('owner') ?? undefined }) }))
 route('GET', '/api/mcp-access', async (_m, _req, _res, q) => ({ text: await mcpAccess(q?.get('server') ?? undefined) }))
 route('GET', '/api/usage', (_m, _r, _s, q) => usageSummary(Number(q.get('days') ?? 30)))
