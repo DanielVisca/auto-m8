@@ -102,7 +102,8 @@ function classify(p: any, now: number) {
 // A full rebuild runs every FULL_MS to catch anything the incremental passes missed. Every window
 // (today, 7, 30, 90, 180 days) is derived from the store on read, so it's instant and its
 // stalled/stale ages are current even between syncs. A full fetch used to take ~1 minute per window.
-const SYNC_MS = 2 * 60_000, FULL_MS = 6 * 3600_000, KEEP_DAYS = 180
+const SYNC_MS = 2 * 60_000, FULL_MS = 6 * 3600_000, KEEP_DAYS = 180, OPEN_MS = 10 * 60_000
+let lastOpenPass = 0
 const FIELDS = (files: boolean) => `url number title state isDraft createdAt updatedAt mergedAt closedAt reviewDecision repository{nameWithOwner} ${files ? 'files(first:30){nodes{path additions deletions}}' : ''} commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}} reviews(last:1){nodes{submittedAt}}`
 // skipped: originated PRs too old for any window, so incremental syncs don't fetch them again.
 type Store = { prs: Record<string, any>; syncedAt: number; fullAt: number; skipped?: string[] }
@@ -139,15 +140,20 @@ async function sync(full: boolean): Promise<Store> {
   } else {
     // Overlap the window a little: GitHub's search index lags writes by a few seconds.
     const since = new Date(old!.syncedAt - 10 * 60_000).toISOString().replace(/\.\d+Z$/, 'Z')
-    const [changed, open] = await Promise.all([search(`author:@me is:pr updated:>=${since}`), search('author:@me is:pr is:open', false)])
+    // The light pass over every open PR (for CI state, which changes without bumping updatedAt) runs
+    // every 10 minutes, not every 2: it was ~half of this view's ~270 GitHub calls an hour, and the
+    // flow stats don't need CI state fresher than that (the shepherd and sidebar watch live CI).
+    const openDue = Date.now() - lastOpenPass > OPEN_MS
+    const [changed, open] = await Promise.all([search(`author:@me is:pr updated:>=${since}`), openDue ? search('author:@me is:pr is:open', false) : Promise.resolve([])])
     changed.forEach(put)
     open.forEach(put)
+    if (openDue) lastOpenPass = Date.now()
   }
   // PRs started from your work under someone else's name: new ones need their files, open ones their CI.
   const origin = originatedPrs()
   const skipped = new Set(full ? [] : old!.skipped ?? [])
   const missing = origin.filter(u => !prs[u] && !skipped.has(u))
-  const open = full ? [] : origin.filter(u => prs[u]?.state === 'OPEN' && !missing.includes(u))
+  const open = full || Date.now() - lastOpenPass > 60_000 ? [] : origin.filter(u => prs[u]?.state === 'OPEN' && !missing.includes(u))
   if (missing.length) for (const [u, p] of (await prBatch(missing, FIELDS(true))).prs) if (kept(p)) put(p); else skipped.add(u)
   if (open.length) for (const [, p] of (await prBatch(open, FIELDS(false))).prs) put(p)
   for (const [u, p] of Object.entries(prs)) if (!kept(p)) delete prs[u]
