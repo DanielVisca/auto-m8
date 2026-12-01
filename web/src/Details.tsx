@@ -44,7 +44,6 @@ export function Details({ id, onOpen, onMakeRoutine, onContinue }: { id: string;
       {SHOW_LABELS && <Labels c={c} />}
 
 
-      <GroundingPanel convId={c.id} />
       <section>
         <h4>Pull requests</h4>
         {!c.prs.length && <div className="muted small">None yet. PRs opened or linked here show up with live status.</div>}
@@ -53,6 +52,8 @@ export function Details({ id, onOpen, onMakeRoutine, onContinue }: { id: string;
         {created.some(p => p.via) && <div className="muted small">{created.filter(p => !p.via).length} opened here, {created.filter(p => p.via).length} by helpers and chats it drove</div>}
         {mentioned.length > 0 && <details><summary className="muted small">{mentioned.length} mentioned</summary>{mentioned.map(p => <div key={p.url} className="d-pr"><PrBadge pr={p} full /></div>)}</details>}
       </section>
+
+      <GroundingPanel convId={c.id} />
 
       <section>
         <h4>Connected conversations <button className="link small" onClick={() => setPicking(!picking)}>{picking ? 'cancel' : '+ link'}</button></h4>
