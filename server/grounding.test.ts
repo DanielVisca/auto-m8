@@ -55,6 +55,14 @@ test('absence claims need a search', () => {
   assert.ok(!flagsOf('Nothing else uses the retention table.', [read60, grep]).includes('negative_without_search'))
   assert.ok(!flagsOf('Claims like "nothing else uses this table" are the hardest to ground.').includes('negative_without_search')) // a quoted example
   assert.ok(!flagsOf('Nothing else uses the retention table.', [read60], { reported: false }).includes('negative_without_search')) // no work this turn: ideas
+
+  // "either" points at the sentence before; restating a fetched PR body is evidence.
+  const reply = 'It adds a pool (`FairSharePool`) and a runner (`run_queries`). Nothing uses either yet.'
+  assert.ok(flagsOf(reply).includes('negative_without_search'))
+  const body = { id: 'b1', name: 'Bash', input: { command: 'gh pr view 1' }, output: '- Nothing uses either yet. The next PR adopts them.' }
+  assert.ok(!flagsOf(reply, [read60, body]).includes('negative_without_search'))
+  const grepPool = { id: 'g3', name: 'Grep', input: { pattern: 'FairSharePool', path: ws }, output: '' }
+  assert.ok(!flagsOf(reply, [read60, grepPool]).includes('negative_without_search'))
 })
 
 test('whole-file conclusions need the file read; a pinned line does not', () => {

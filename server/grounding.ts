@@ -132,7 +132,9 @@ const NEGATIVE = /\b(?:nothing (?:else )?(?:uses|reads|calls|references|depends|
 const PROCESS = /^(?:I|I've|I have|We)\s+(?:also\s+|then\s+|already\s+)?(read|re-?read|checked|searched|grepped|looked|reviewed|verified|confirmed|scanned|went through)\b/i
 const RECOMMEND = /\b(?:should|recommend|suggest|I'd|we'd|consider|propose|let's)\b/i
 const SUMMARY = /\b(?:overall|in (?:short|summary)|summar\w+|the (?:doc|design|spec|file|plan|policy|module|code) (?:is|says|covers|describes|states|does)|in every (?:region|case|file|place)|everywhere|always)\b/i
-const STOP = new Set('the a an and or of to in for on at by is are was were be it this that with as from not no any all every there their its else other nothing none'.split(' '))
+const STOP = new Set('the a an and or of to in for on at by is are was were be it this that with as from not no any all every there their its else other nothing none either both them they these those yet uses used using calls called reads references'.split(' '))
+// The thing a sentence is about, when it only says "either"/"them": names in the sentence before.
+const SUBJECTS = /`([^`]+)`|\b([A-Za-z]+[A-Z][A-Za-z0-9]*|[a-z0-9]+_[a-z0-9_]+)\b/g
 const norm = (s: string) => s.toLowerCase().replace(/[,*_`]/g, '').replace(/\s+/g, ' ')
 
 export type Claim = { text: string; type: string; hedged: boolean; atoms: Atom[]; support: string | null; span_ids: string[]; method: 'rule' | 'none' }
@@ -158,7 +160,9 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
   }
 
   const claims: Claim[] = [], flags: Flag[] = []
+  let prev = ''
   for (const text of sentences(reply)) {
+    const before = prev; prev = text
     if (/\b(?:my (?:earlier |previous |first )?(?:claim|answer|reply|statement)|I was wrong|I (?:over|mis)stated)\b/i.test(text)) continue
     const atoms = atomsOf(text), process = text.match(PROCESS)
     const unquoted = text.replace(/["“][^"”]*["”]/g, ' ') // quoted examples aren't the agent's own claims
@@ -220,9 +224,13 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
     }
 
     if (type === 'negative' && reported) { // a reply with no tool calls this turn is ideas, not a report
-      const words = text.toLowerCase().match(/[a-z][a-z_-]{3,}/g)?.filter(w => !STOP.has(w)) ?? []
+      let words = text.toLowerCase().match(/[a-z][a-z_-]{3,}/g)?.filter(w => !STOP.has(w)) ?? []
+      if (!words.length) words = [...before.matchAll(SUBJECTS)].map(m => (m[1] ?? m[2]).toLowerCase())
       const related = searches.filter(s => words.some(w => String(s.target).toLowerCase().includes(w.slice(0, 5))))
-      if (!related.length) { c.support = 'none'; if (!hedged) flag('negative_without_search', `Says something isn't there, but no search for ${words.slice(0, 3).join('/') || 'it'} ran`) }
+      // Relaying a source's own statement ("Nothing uses either yet." in a PR body it fetched) is evidence, not a guess.
+      const said = norm(text).replace(/[.!]$/, ''), quoting = said.length >= 12 ? spans.filter(s => norm(s.output).includes(said)) : []
+      if (quoting.length && !related.length) { c.support = 'evidence'; c.span_ids.push(...quoting.map(s => s.id)) }
+      else if (!related.length) { c.support = 'none'; if (!hedged) flag('negative_without_search', `Says something isn't there, but no search for ${words.slice(0, 3).join('/') || 'it'} ran`) }
       else { c.support = 'evidence'; c.span_ids.push(...related.map(s => s.id)) }
     }
 
