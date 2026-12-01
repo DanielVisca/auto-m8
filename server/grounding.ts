@@ -66,6 +66,8 @@ export function noteEvent(chatId: string, ev: any) {
 }
 export function forgetChat(chatId: string) { traces.delete(chatId) }
 export const __turnTools = (chatId: string) => traces.get(chatId)?.turnTools ?? 0
+// Tool names called since the user's last message (effort.ts: did it look at the history before estimating?).
+export const turnToolNames = (chatId: string) => { const t = traces.get(chatId); return t ? t.turnSpans.map(id => t.spans.get(id)?.name ?? '') : [] }
 export const __spans = (chatId: string) => [...(traces.get(chatId)?.spans.values() ?? [])] // tests and replays
 
 // ---------- memory: what the agent was told before the chat (CLAUDE.md, memory files) ----------

@@ -14,6 +14,7 @@ import { searchAppleNotes } from './applenotes.ts'
 import { addPromise } from './promises.ts'
 import { unwatch as shepherdUnwatch, watch as shepherdWatch, watched as shepherdWatched } from './shepherdstore.ts'
 import { evidence } from './evidence.ts'
+import { estimate as effortEstimate, measureText as effortMeasure } from './effort.ts'
 import { markAuto, raise as raiseDecision, recommendedOption } from './decisionstore.ts'
 import { reportNeed } from './needsstore.ts'
 import { askMe } from './settings.ts'
@@ -26,7 +27,7 @@ import { BROWSER_TOOL_DESCRIPTION } from './browsertool.ts'
 import { convIdOf, convLink, MCP_SERVER } from '../shared/brand.ts'
 
 // Tools that only read: marked so read-only chats (plan mode, review helpers) can still use them.
-const READ_ONLY = new Set(['latency', 'traces', 'work_origin', 'mcp_access', 'runtimes', 'search_conversations', 'get_conversation', 'recent_activity', 'search_notes', 'search_skills', 'open_prs', 'delegate_status', 'get_evidence', 'discover_mcp', 'board'])
+const READ_ONLY = new Set(['latency', 'traces', 'work_origin', 'mcp_access', 'runtimes', 'search_conversations', 'get_conversation', 'recent_activity', 'search_notes', 'search_skills', 'open_prs', 'delegate_status', 'get_evidence', 'effort', 'discover_mcp', 'board'])
 const tools = [
   {
     name: 'needs_me',
@@ -145,6 +146,11 @@ const tools = [
       reply_to_draft: { type: 'string', description: 'Optional draft id (draft:…) this replies to: auto-m8 posts it in that message\'s thread once the user has sent that one' },
       context: { type: 'array', description: 'The recent messages you read there, oldest first', items: { type: 'object', properties: { author: { type: 'string' }, text: { type: 'string' }, ts: { type: 'string' } } } },
     }, required: ['conversation_id', 'channel_id', 'message'] },
+  },
+  {
+    name: 'effort',
+    description: 'How long agent work really takes, measured from API call timestamps (active agent time: gaps between calls capped at 2 min, summed over a chat and its helpers; wall time beside it). action=measure: this conversation so far (conversation_id). action=estimate: past PRs with titles like `what`, what each took, and the p25/median/p75/p90 across all PRs. Call it before saying how long something took or will take. Read-only, no model call.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['measure', 'estimate'] }, conversation_id: { type: 'string' }, what: { type: 'string', description: 'With estimate: the task in a few words, like a PR title' } }, required: ['action'] },
   },
   {
     name: 'get_evidence',
@@ -715,6 +721,10 @@ async function call(name: string, args: any): Promise<string | { content: any[];
   if (name === 'draft_slack_message') {
     const id = createDraft(args)
     return `Draft ready for the user: draft:${id}. It's shown to them with the Slack context; they edit and send it. Don't send it yourself, and don't repeat the full draft in your reply.`
+  }
+  if (name === 'effort') {
+    if (args.action === 'estimate') return effortEstimate(String(args.what ?? ''))
+    return args.conversation_id ? effortMeasure(String(args.conversation_id)) : 'Pass conversation_id to measure this conversation.'
   }
   if (name === 'get_evidence') {
     const words = String(args.query ?? '').toLowerCase().split(/\s+/).filter(Boolean)
