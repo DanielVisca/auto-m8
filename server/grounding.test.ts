@@ -30,6 +30,13 @@ test('a value read from a tool is evidence; one from nowhere is flagged', () => 
   assert.deepEqual(flagsOf('It moved on 2026-10-05.', [read60], { reported: false }), []) // no tool calls this turn: ideas, not a report
 })
 
+test('numbers match whole, not inside other numbers', () => {
+  const log = { id: 'l1', name: 'Bash', input: { command: 'tail log' }, output: '2026-11-10T22:13:40.410Z user ping' }
+  assert.ok(flagsOf('The health check takes 0.4 seconds.', [read60, log]).includes('value_not_in_evidence'))
+  const health = { id: 'h1', name: 'Bash', input: { command: 'curl health' }, output: 'health 0.407636s' }
+  assert.ok(!flagsOf('The health check takes 0.407636 seconds.', [read60, health]).includes('value_not_in_evidence'))
+})
+
 test('cited lines must have been returned', () => {
   assert.ok(flagsOf('design.md line 2500 sets EU to 30 days.').includes('cited_unseen'))
   const grep = { id: 'g1', name: 'Grep', input: { pattern: 'EU', path: ws }, output: `${design}:2500:EU raw events are now kept for 30 days.` }
@@ -46,6 +53,8 @@ test('absence claims need a search', () => {
   assert.ok(flagsOf('Nothing else uses the retention table.').includes('negative_without_search'))
   const grep = { id: 'g2', name: 'Grep', input: { pattern: 'retention_table', path: ws }, output: '' }
   assert.ok(!flagsOf('Nothing else uses the retention table.', [read60, grep]).includes('negative_without_search'))
+  assert.ok(!flagsOf('Claims like "nothing else uses this table" are the hardest to ground.').includes('negative_without_search')) // a quoted example
+  assert.ok(!flagsOf('Nothing else uses the retention table.', [read60], { reported: false }).includes('negative_without_search')) // no work this turn: ideas
 })
 
 test('whole-file conclusions need the file read; a pinned line does not', () => {

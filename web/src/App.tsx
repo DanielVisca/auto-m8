@@ -130,6 +130,8 @@ export function App() {
   usePresence(hashFor(view), '')
   const goHash = (hsh: string) => { location.hash = hsh; setViewState(parseHash()); if (mode === 'compact') setListOpen(false) }
   useEffect(() => { try { localStorage.setItem('perch.details', detailsOpen ? '1' : '0') } catch {} }, [detailsOpen])
+  // A reply's grounding breakdown lives in the details panel (Grounding.tsx): opening it opens the panel.
+  useEffect(() => { const open = () => setDetailsOpen(true); addEventListener('perch-open-details', open); return () => removeEventListener('perch-open-details', open) }, [])
   // The window's layout file (server/layout.ts): its tree, and a look that beats Settings.
   const layout = useLayout()
   useLayoutColors(layout?.layout.colors)

@@ -16,27 +16,33 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { all, run } from './db.ts'
-import { LIMITS, DOC_EXT, lineCount, readRanges, seenLines } from './coverage.ts'
+import { LIMITS, DOC_EXT, lineCount, readRanges, seenLines, noteEvent as noteCoverage, forgetChat as forgetCoverage } from './coverage.ts'
 
 run(`create table if not exists grounding_claims (conversation_id text not null, at integer not null, text text not null, type text not null,
   support text, hedged integer not null, atoms text not null, span_ids text not null, method text not null)`)
 run(`create table if not exists grounding_flags (conversation_id text not null, at integer not null, claim text not null, flag text not null,
   severity text not null, reason text not null)`)
+run(`create table if not exists grounding_replies (conversation_id text not null, at integer not null, head text not null, work text not null,
+  claims integer not null, flags integer not null, primary key (conversation_id, at))`)
 run('create index if not exists grounding_claims_conv on grounding_claims (conversation_id, at)')
+// Which rules produced a chat's rows. Bump RULES when the checks change: the next time someone opens a
+// chat's breakdown, it's rebuilt from the transcript with the new rules.
+export const RULES = 5
+run('create table if not exists grounding_meta (conversation_id text primary key, rules integer not null)')
 run('create index if not exists grounding_flags_conv on grounding_flags (conversation_id, at)')
 
 type Span = { id: string; name: string; input: any; output: string; kind?: string; target?: string; scopeAll?: boolean }
-type Trace = { spans: Map<string, Span>; pending: Map<string, { name: string; input: any }>; user: string[]; turnTools: number }
+type Trace = { spans: Map<string, Span>; pending: Map<string, { name: string; input: any }>; user: string[]; turnTools: number; turnSpans: string[] }
 const traces = new Map<string, Trace>()
 const MAX_SPANS = 400, MAX_OUT = 200_000
-const trace = (id: string) => { let t = traces.get(id); if (!t) traces.set(id, t = { spans: new Map(), pending: new Map(), user: [], turnTools: 0 }); return t }
+const trace = (id: string) => { let t = traces.get(id); if (!t) traces.set(id, t = { spans: new Map(), pending: new Map(), user: [], turnTools: 0, turnSpans: [] }); return t }
 const textOf = (c: any): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : x?.text ?? '').join('') : ''
 
 // Fed every chat event (chat.ts emit).
 export function noteEvent(chatId: string, ev: any) {
   if (ev.type === 'perch_user' && typeof ev.text === 'string') {
     // Everything given to the agent this chat (your messages, watch events, helper reports), up to ~2 MB.
-    const t = trace(chatId); t.turnTools = 0; t.user.push(ev.text.slice(0, 50_000))
+    const t = trace(chatId); t.turnTools = 0; t.turnSpans = []; t.user.push(ev.text.slice(0, 50_000))
     let size = t.user.reduce((n, u) => n + u.length, 0)
     while (size > 2_000_000 && t.user.length > 1) size -= t.user.shift()!.length
     return
@@ -53,7 +59,7 @@ export function noteEvent(chatId: string, ev: any) {
       if (!call) continue
       t.pending.delete(b.tool_use_id)
       t.spans.set(b.tool_use_id, { id: b.tool_use_id, name: call.name, input: call.input, output: textOf(b.content).slice(0, MAX_OUT) })
-      t.turnTools++
+      t.turnTools++; t.turnSpans.push(b.tool_use_id); if (t.turnSpans.length > 200) t.turnSpans.shift()
       if (t.spans.size > MAX_SPANS) t.spans.delete(t.spans.keys().next().value!)
     }
   }
@@ -105,7 +111,7 @@ const ATOMS: [string, RegExp][] = [
   ['quote', /`([^`]{3,80})`/g],
   ['number', /(?<![\w.#§:/-])\d[\d,]*(?:\.\d+)?(?:\s?(?:%|days?|hours?|minutes?|ms|s|GB|MB|GiB|TB|KB|x|×))?(?![\w-])/g],
 ]
-export type Atom = { kind: string; text: string; groups: string[]; origin?: 'evidence' | 'user' | 'memory' | 'model'; span_ids?: string[] }
+export type Atom = { kind: string; text: string; groups: string[]; origin?: 'evidence' | 'user' | 'memory' | 'model'; span_ids?: string[]; source?: string; snippet?: string }
 export function atomsOf(sentence: string): Atom[] {
   const out: Atom[] = [], taken: [number, number][] = []
   for (const [kind, re] of ATOMS) for (const m of sentence.matchAll(re)) {
@@ -116,7 +122,8 @@ export function atomsOf(sentence: string): Atom[] {
   return out
 }
 // Bare small counts ("3 PRs", "2 files") are the agent's own arithmetic: not worth a flag.
-const material = (a: Atom) => a.kind !== 'number' || /[.%a-z×]/i.test(a.text.replace(/,/g, '')) || a.text.replace(/\D/g, '').length >= 3
+// Nor are round durations ("last 7 days", "back in 4 hours"): windows and schedules the agent picked.
+const material = (a: Atom) => a.kind !== 'number' || (!/^\d{1,2}\s?(?:days?|hours?|minutes?|weeks?)$/i.test(a.text) && (/[.%a-z×]/i.test(a.text.replace(/,/g, '')) || a.text.replace(/\D/g, '').length >= 3))
 
 const HEDGE = /\b(?:likely|probably|possibly|might|may|could|seems?|appears?|I think|I believe|not sure|unclear|unverified|presumably|partial(?:ly)?|as far as I (?:can tell|know)|I haven't (?:read|checked)|estimate[sd]?|roughly|about|around|~)/i
 const NEGATIVE = /\b(?:nothing (?:else )?(?:uses|reads|calls|references|depends|imports)|no other (?:caller|user|reference|consumer|place|file|code)s?|nowhere|never (?:used|called|read)|not (?:used|referenced|called|imported|read|found|present|implemented|mentioned) (?:anywhere|elsewhere|by)|isn't used|aren't used|no (?:callers|references|usages|consumers))\b/i
@@ -152,13 +159,14 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
   for (const text of sentences(reply)) {
     if (/\b(?:my (?:earlier |previous |first )?(?:claim|answer|reply|statement)|I was wrong|I (?:over|mis)stated)\b/i.test(text)) continue
     const atoms = atomsOf(text), process = text.match(PROCESS)
-    const type = process ? 'process' : NEGATIVE.test(text) ? 'negative' : RECOMMEND.test(text) ? 'recommendation' : atoms.some(a => ['number', 'date', 'time'].includes(a.kind)) ? 'numeric' : 'state'
+    const unquoted = text.replace(/["“][^"”]*["”]/g, ' ') // quoted examples aren't the agent's own claims
+    const type = process ? 'process' : NEGATIVE.test(unquoted) ? 'negative' : RECOMMEND.test(text) ? 'recommendation' : atoms.some(a => ['number', 'date', 'time'].includes(a.kind)) ? 'numeric' : 'state'
     const hedged = HEDGE.test(text), refs = named(text)
     const c: Claim = { text, type, hedged, atoms: [], support: null, span_ids: [], method: 'rule' }
     const flag = (kind: string, reason: string) => flags.push({ claim: text, flag: kind, severity: !hedged && type !== 'recommendation' ? 'high' : 'medium', reason })
 
     for (const a of atoms) {
-      let origin: Atom['origin'] = 'model', ids: string[] = []
+      let origin: Atom['origin'] = 'model', ids: string[] = [], token: RegExp | null = null
       if (a.kind === 'line_ref' || a.kind === 'file_line') {
         const from = Number(a.kind === 'line_ref' ? a.groups[0] : a.groups[1]), to = Number(a.kind === 'line_ref' ? a.groups[1] || from : from)
         const targets = a.kind === 'file_line' ? [...touched].filter(f => f.endsWith(a.groups[0])) : refs
@@ -174,16 +182,28 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
         const sec = a.kind === 'section' ? new RegExp(`^\\s*(?:\\d+[\\t→])?#+\\s*${a.text.replace(/§\s?/, '').replace(/\./g, '\\.')}\\b`, 'm') : null
         // The same value in another format still counts: "47 GB" vs "47G", a PR URL vs "#139283".
         const bare = a.kind === 'number' ? a.text.replace(/,/g, '').match(/\d+(?:\.\d+)?/)?.[0] : a.kind === 'url' ? a.text.match(/\/(?:pull|issues|commit)\/(\w+)/)?.[1] : null
-        const token = bare && bare.replace(/\D/g, '').length >= 2 ? new RegExp(`(?<![\\d.])${bare.replace('.', '\\.')}(?![\\d])`) : null
-        const hit = spans.filter(s => sec ? sec.test(s.output) : norm(s.output).includes(t) || (token ? token.test(s.output) : false))
+        token = bare && bare.replace(/\D/g, '').length >= 2 ? new RegExp(`(?<![\\d.])${bare.replace('.', '\\.')}(?![\\d])`) : null
+        // Numbers match as whole numbers only: "0.4" must not count because a timestamp has "40.410".
+        const num = a.kind === 'number'
+        const found = (txt: string, nt: string) => num ? !!token && token.test(txt) : nt.includes(t) || (token ? token.test(txt) : false)
+        const hit = spans.filter(s => sec ? sec.test(s.output) : found(s.output, norm(s.output)))
         ids = hit.map(s => s.id)
-        origin = hit.length ? 'evidence' : userNorm.includes(t) || (token ? token.test(userText) : false) ? 'user' : memNorm.includes(t) || (token ? token.test(memory) : false) ? 'memory' : 'model'
+        origin = hit.length ? 'evidence' : found(userText, userNorm) ? 'user' : found(memory, memNorm) ? 'memory' : 'model'
         // Backticked names are the agent naming things (a design, a command), not values it read.
         if (origin === 'model' && reported && a.kind !== 'quote' && material(a) && !hedged && type !== 'recommendation')
           flags.push({ claim: text, flag: 'value_not_in_evidence', severity: a.kind === 'number' || a.kind === 'time' ? 'medium' : 'high', // a number or a time may be the agent's own arithmetic or timezone conversion
             reason: `"${a.text}" is in no tool output and wasn't given by you: the model produced it${a.kind === 'number' || a.kind === 'time' ? ' (or worked it out)' : ''}` })
       }
-      c.atoms.push({ ...a, origin, span_ids: ids }); c.span_ids.push(...ids)
+      // Where exactly it was found, so a person can check it by eye.
+      let source: string | undefined, snippet: string | undefined
+      const needle = a.kind === 'quote' ? a.groups[0] : a.kind === 'file_line' ? `${basename(a.groups[0])}:${a.groups[1]}` : a.kind === 'line_ref' ? '' : a.text.replace(/\s?(UTC|days?|hours?|minutes?)$/i, '')
+      if (origin === 'evidence') {
+        const sp = spans.find(s => ids.includes(s.id)) ?? (a.kind === 'file_line' || a.kind === 'line_ref' || a.kind === 'file' ? spans.find(s => needle && s.output.includes(needle)) : undefined)
+        if (sp) { source = describe(sp); snippet = around(sp.output, needle, a.kind === 'number' ? token : null) }
+        else if (a.kind === 'line_ref' || a.kind === 'file_line' || a.kind === 'file') source = 'read earlier in this chat'
+      } else if (origin === 'user') { source = 'given to the agent (your message or an event)'; snippet = around(userText, needle, a.kind === 'number' ? token : null) }
+      else if (origin === 'memory') { source = 'memory (CLAUDE.md or memory files)'; snippet = around(memory, needle, a.kind === 'number' ? token : null) }
+      c.atoms.push({ ...a, origin, span_ids: ids, source, snippet }); c.span_ids.push(...ids)
     }
 
     if (process) {
@@ -197,7 +217,7 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
       if (whole) for (const f of refs) { const cv = coverage(f); if (cv && cv.ratio < 0.95) flag('process_claim_overstated', `Says it covered all of ${basename(f)}; the trace shows ${cv.seen} of ${cv.total} lines`) }
     }
 
-    if (type === 'negative') {
+    if (type === 'negative' && reported) { // a reply with no tool calls this turn is ideas, not a report
       const words = text.toLowerCase().match(/[a-z][a-z_-]{3,}/g)?.filter(w => !STOP.has(w)) ?? []
       const related = searches.filter(s => words.some(w => String(s.target).toLowerCase().includes(w.slice(0, 5))))
       if (!related.length) { c.support = 'none'; if (!hedged) flag('negative_without_search', `Says something isn't there, but no search for ${words.slice(0, 3).join('/') || 'it'} ran`) }
@@ -224,6 +244,29 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
   return { claims, flags }
 }
 
+export function describe(s: Span): string {
+  const i = s.input ?? {}
+  if (s.kind === 'file_read') return `${s.name} ${basename(s.target ?? '')}`
+  if (s.name === 'Bash') return `$ ${String(i.command ?? '').split('\n')[0].slice(0, 90)}`
+  if (s.name === 'Grep' || s.name === 'Glob') return `${s.name} "${String(i.pattern ?? '').slice(0, 60)}"${i.path ? ` in ${basename(i.path)}` : ''}`
+  const arg = Object.entries(i).filter(([, v]) => typeof v === 'string' || typeof v === 'number').slice(0, 2).map(([k, v]) => `${k}=${String(v).slice(0, 40)}`).join(' ')
+  return `${s.name.replace(/^mcp__/, '').replace(/__/g, ' · ')}${arg ? ` ${arg}` : ''}`
+}
+function around(text: string, needle: string, re?: RegExp | null): string | undefined {
+  if (!needle || !text) return undefined
+  if (re) { const m = re.exec(text); if (!m) return undefined; needle = m[0]; text = text; const i = m.index; return cut(text, i, needle.length) }
+  let i = text.indexOf(needle)
+  if (i < 0) i = text.toLowerCase().indexOf(needle.toLowerCase())
+  if (i < 0) return undefined
+  return cut(text, i, needle.length)
+}
+function cut(text: string, i: number, len: number): string {
+  const needle = { length: len }
+  const a = Math.max(0, text.lastIndexOf('\n', i - 1) + 1, i - 120), b = Math.min(text.length, i + needle.length + 120)
+  const end = text.indexOf('\n', i + needle.length)
+  return (a > 0 ? '…' : '') + text.slice(a, end >= 0 && end < b ? end : b).trim() + (b < text.length && !(end >= 0 && end < b) ? '…' : '')
+}
+
 function classify(s: Span, cwd: string) {
   if (s.kind) return
   const n = s.name
@@ -233,23 +276,72 @@ function classify(s: Span, cwd: string) {
   else s.kind = n.startsWith('mcp__') ? 'mcp' : 'tool'
 }
 
+export const onGrounding = new Set<(chatId: string) => void>()
+const normHead = (t: string) => t.replace(/[*_`#>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)
+
 // Called with each finished reply (chat.ts). Measures only; coverage.ts sends the correction.
-export function recordReply(chatId: string, cwd: string, reply: string, now = Date.now()) {
+// key: whose stream to read (a backfill replays a transcript under its own key).
+export function recordReply(chatId: string, cwd: string, reply: string, now = Date.now(), key = chatId) {
   if (!reply || reply.length > 60_000) return null
-  const t = traces.get(chatId)
+  const t = traces.get(key)
   const spans = t ? [...t.spans.values()] : []
-  const r = analyze(reply, spans, (t?.user ?? []).join('\n'), cwd, readRanges(chatId), (t?.turnTools ?? 0) > 0, memoryText(cwd))
+  const ranges = readRanges(key)
+  const r = analyze(reply, spans, (t?.user ?? []).join('\n'), cwd, ranges, (t?.turnTools ?? 0) > 0, memoryText(cwd))
+  // The work this turn: each tool call, and for files how much of them it has seen so far.
+  const work = (t?.turnSpans ?? []).map(id => t!.spans.get(id)).filter(Boolean).map(sp => {
+    const s = sp!
+    const w: any = { id: s.id, tool: s.name, kind: s.kind, what: describe(s) }
+    if (s.kind === 'file_read' && s.target) { const total = lineCount(s.target); if (total) { w.file = basename(s.target); w.seen = seenLines(ranges.get(s.target) ?? [], total); w.total = total } }
+    if (/^(error|<tool_use_error>)/i.test(s.output.trim())) w.error = true
+    return w
+  })
+  run('insert or replace into grounding_replies (conversation_id, at, head, work, claims, flags) values (?, ?, ?, ?, ?, ?)', chatId, now, normHead(reply), JSON.stringify(work), r.claims.length, r.flags.length)
   for (const c of r.claims) run('insert into grounding_claims (conversation_id, at, text, type, support, hedged, atoms, span_ids, method) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    chatId, now, c.text, c.type, c.support, c.hedged ? 1 : 0, JSON.stringify(c.atoms.map(({ kind, text, origin }) => ({ kind, text, origin }))), JSON.stringify(c.span_ids), c.method)
+    chatId, now, c.text, c.type, c.support, c.hedged ? 1 : 0, JSON.stringify(c.atoms.map(({ kind, text, origin, source, snippet }) => ({ kind, text, origin, source, snippet }))), JSON.stringify(c.span_ids), c.method)
   for (const f of r.flags) run('insert into grounding_flags (conversation_id, at, claim, flag, severity, reason) values (?, ?, ?, ?, ?, ?)', chatId, now, f.claim, f.flag, f.severity, f.reason)
+  if (key === chatId) for (const f of onGrounding) try { f(chatId) } catch {}
   return r
 }
 
-export function claimsFor(chatId: string, limit = 200) {
-  const claims = all<any>('select at, text, type, support, hedged, atoms, span_ids, method from grounding_claims where conversation_id = ? order by at desc, rowid limit ?', chatId, limit)
-    .map(c => ({ ...c, hedged: !!c.hedged, atoms: JSON.parse(c.atoms), span_ids: JSON.parse(c.span_ids) }))
-  const flags = all<any>('select at, claim, flag, severity, reason from grounding_flags where conversation_id = ? order by at desc, rowid limit ?', chatId, limit)
-  return { claims, flags }
+// Chats from before this existed (or from outside auto-m8): analyse their transcript once, reply by reply.
+const backfilled = new Set<string>()
+export async function backfill(chatId: string, path: string | null, cwd: string) {
+  if (backfilled.has(chatId) || !path || !existsSync(path)) return
+  backfilled.add(chatId)
+  const rules = all<{ rules: number }>('select rules from grounding_meta where conversation_id = ?', chatId)[0]?.rules
+  if (rules === RULES) return
+  // Older rules (or none): rebuild every reply in this chat from its transcript.
+  for (const t of ['grounding_replies', 'grounding_claims', 'grounding_flags']) run(`delete from ${t} where conversation_id = ?`, chatId)
+  const key = `backfill:${chatId}`
+  let last = '', lastAt = 0
+  const flush = () => { if (last) recordReply(chatId, cwd, last, lastAt, key); last = '' }
+  try {
+    let n = 0
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      if (!line) continue
+      if (++n % 200 === 0) await new Promise(r => setImmediate(r)) // a long transcript mustn't stall the server
+      let e: any; try { e = JSON.parse(line) } catch { continue }
+      if (e.type !== 'assistant' && e.type !== 'user') continue
+      const content = e.message?.content, at = Date.parse(e.timestamp) || 0
+      const given = e.type !== 'user' ? null : typeof content === 'string' ? content : Array.isArray(content) && !content.some((b: any) => b.type === 'tool_result') ? content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : null
+      if (given != null) { flush(); noteEvent(key, { type: 'perch_user', text: given }); continue }
+      noteCoverage(key, cwd, e); noteEvent(key, e)
+      if (e.type === 'assistant') { const txt = (content ?? []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join(''); if (txt) { last = txt; lastAt = at } }
+    }
+    flush()
+  } finally { forgetChat(key); forgetCoverage(key) }
+  run('insert or replace into grounding_meta (conversation_id, rules) values (?, ?)', chatId, RULES)
+  for (const f of onGrounding) try { f(chatId) } catch {}
+}
+
+export function claimsFor(chatId: string) {
+  const replies = all<any>('select at, head, work, claims, flags from grounding_replies where conversation_id = ? order by at', chatId)
+  const claims = all<any>('select at, text, type, support, hedged, atoms, method from grounding_claims where conversation_id = ? order by at, rowid', chatId)
+  const flags = all<any>('select at, claim, flag, severity, reason from grounding_flags where conversation_id = ? order by at, rowid', chatId)
+  const by = new Map<number, any>(replies.map(r => [r.at, { at: r.at, head: r.head, work: JSON.parse(r.work), claims: [], flags: [] }]))
+  for (const c of claims) by.get(c.at)?.claims.push({ text: c.text, type: c.type, support: c.support, hedged: !!c.hedged, method: c.method, atoms: JSON.parse(c.atoms) })
+  for (const f of flags) by.get(f.at)?.flags.push({ claim: f.claim, flag: f.flag, severity: f.severity, reason: f.reason })
+  return { replies: [...by.values()] }
 }
 
 export function claimStats(sinceMs: number) {

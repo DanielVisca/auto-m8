@@ -6,6 +6,7 @@ import { OpenIn } from './OpenIn'
 import { PrPreviewCard } from './PrPreview'
 import { Brand } from './Brand'
 import { FilesSection } from './Files'
+import { GroundingPanel } from './Grounding'
 
 const PLAN_MAX = 12 // mergePlan's cap (server/journey.ts)
 
@@ -43,6 +44,7 @@ export function Details({ id, onOpen, onMakeRoutine, onContinue }: { id: string;
       {SHOW_LABELS && <Labels c={c} />}
 
 
+      <GroundingPanel convId={c.id} />
       <section>
         <h4>Pull requests</h4>
         {!c.prs.length && <div className="muted small">None yet. PRs opened or linked here show up with live status.</div>}

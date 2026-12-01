@@ -1,4 +1,5 @@
 import type { BoardPickDetail } from './BoardPick'
+import { Grounded, GroundChip, openGrounding, replyFor, useGrounding } from './Grounding'
 import { BoardButton } from './Boards'
 import { CustomizeItem } from './Layout'
 import { marked } from 'marked'
@@ -503,7 +504,8 @@ const indexOf = (items: Item[], at: FocusAt) => {
 
 const TAIL_ROWS = 8 // rows (turns) drawn on the first paint of a thread
 export function Messages({ items, running, onBranch, onRewind, convId }: { items: Item[]; running?: boolean; onBranch?: (u: string) => void; onRewind?: (u: string) => void; convId?: string | null }) {
-  const [menu, setMenu] = useState<{ x: number; y: number; uuid?: string; text: string } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; uuid?: string; text: string; ground?: number } | null>(null)
+  const greplies = useGrounding(convId)
   // Opening a long thread drew every message before showing anything (0.3-0.5s for ~1,000). The
   // latest turns paint first; the rest follow in a transition that never blocks typing or scrolling.
   const threadKey = convId ?? ''
@@ -550,10 +552,10 @@ export function Messages({ items, running, onBranch, onRewind, convId }: { items
     return () => { cancelAnimationFrame(f); clearTimeout(t) }
   }, [threadKey, has])
   // Right-click a message for the same actions (only when no text is selected, so copy still works).
-  const msgMenu = (e: React.MouseEvent, uuid: string | undefined, text: string) => {
+  const msgMenu = (e: React.MouseEvent, uuid: string | undefined, text: string, ground?: number) => {
     if (String(getSelection() ?? '').trim()) return
     e.preventDefault()
-    setMenu({ x: e.clientX, y: e.clientY, uuid, text })
+    setMenu({ x: e.clientX, y: e.clientY, uuid, text, ground })
   }
   useEffect(() => { if (!menu) return; const c = () => setMenu(null); addEventListener('click', c); addEventListener('scroll', c, true); return () => { removeEventListener('click', c); removeEventListener('scroll', c, true) } }, [menu])
   // Every PR url in the conversation (messages and tool output), so a later bare "#135188" draws as its pill.
@@ -578,16 +580,18 @@ export function Messages({ items, running, onBranch, onRewind, convId }: { items
     // Where the model changes between replies, say which (Auto routing, a cap, or your pick).
     const prevModel = (items.slice(0, i).reverse().find(x => x.kind === 'assistant' && (x as any).model) as any)?.model
     const changed = it.model && prevModel && modelName(it.model) !== modelName(prevModel)
+    const gr = convId ? replyFor(greplies, textOf(it)) : undefined // its grounding check (Grounding.tsx), once the turn is done
     return (
-      <div key={i} data-item={at} className="msg assistant" onContextMenu={e => msgMenu(e, it.uuid, textOf(it))}>
+      <div key={i} data-item={at} className="msg assistant" onContextMenu={e => msgMenu(e, it.uuid, textOf(it), gr?.at)}>
         {changed && <div className="model-switch small muted">↳ {modelName(it.model!)}</div>}
         <MsgActions uuid={it.uuid} onBranch={onBranch} onRewind={onRewind} text={textOf(it)} ts={it.ts} />
         {it.blocks.map((b, j) => b.type === 'text' && blockerInText(b.text) ? <div key={j}><Markdown text={b.text} /><Fix text={b.text} items={items} at={i} convId={convId} /></div>
-          : b.type === 'text' ? <RichText key={j} text={b.text} />
+          : b.type === 'text' ? <Grounded key={j} convId={convId} reply={gr}><RichText text={b.text} /></Grounded>
           : b.type === 'tool' && ourMcpTool(b.name) === 'draft_slack_message' && /draft:([\w-]+)/.test(b.result ?? '') ? <SlackDraftCard key={j} id={(b.result ?? '').match(/draft:([\w-]+)/)![1]} />
           : b.type === 'tool' ? <ToolViz key={j} b={b} />
           : b.text ? <details key={j} className="thinking"><summary>thinking</summary><div>{b.text}</div></details> : null)}
         {it.activity && <Activity activity={it.activity} />}
+        {convId && <GroundChip convId={convId} reply={gr} />}
         {it.model && <span className="model-chip" aria-label={`Model: ${modelName(it.model)}`}><Brand id={modelBrand(it.model)} size={12} title={`Answered by ${modelName(it.model)} (${it.model})`} /></span>}
       </div>
     )
@@ -597,6 +601,7 @@ export function Messages({ items, running, onBranch, onRewind, convId }: { items
       {menu && (
         <div className="ctx" style={{ left: Math.min(menu.x, innerWidth - 230), top: Math.min(menu.y, innerHeight - 110) }}>
           <button onClick={() => copyText(menu.text)}>⧉ Copy message</button>
+          {convId && menu.ground != null && <button onClick={() => openGrounding(convId, menu.ground!)}>◎ Grounding breakdown</button>}
           {menu.uuid && onBranch && <>
             <button onClick={() => onBranch?.(menu.uuid!)}>⑂ Branch from here</button>
             <button onClick={() => onRewind?.(menu.uuid!)}>↺ Rewind to here</button>
