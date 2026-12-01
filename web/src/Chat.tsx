@@ -1,5 +1,5 @@
 import type { BoardPickDetail } from './BoardPick'
-import { Grounded, GroundChip, openGrounding, replyFor, useGrounding } from './Grounding'
+import { Grounded, GroundMark, openGrounding, replyFor, useGrounding } from './Grounding'
 import { BoardButton } from './Boards'
 import { CustomizeItem } from './Layout'
 import { marked } from 'marked'
@@ -584,6 +584,7 @@ export function Messages({ items, running, onBranch, onRewind, convId }: { items
     return (
       <div key={i} data-item={at} className="msg assistant" onContextMenu={e => msgMenu(e, it.uuid, textOf(it), gr?.at)}>
         {changed && <div className="model-switch small muted">↳ {modelName(it.model!)}</div>}
+        {convId && <GroundMark convId={convId} reply={gr} />}
         <MsgActions uuid={it.uuid} onBranch={onBranch} onRewind={onRewind} text={textOf(it)} ts={it.ts} />
         {it.blocks.map((b, j) => b.type === 'text' && blockerInText(b.text) ? <div key={j}><Markdown text={b.text} /><Fix text={b.text} items={items} at={i} convId={convId} /></div>
           : b.type === 'text' ? <Grounded key={j} convId={convId} reply={gr}><RichText text={b.text} /></Grounded>
@@ -591,7 +592,6 @@ export function Messages({ items, running, onBranch, onRewind, convId }: { items
           : b.type === 'tool' ? <ToolViz key={j} b={b} />
           : b.text ? <details key={j} className="thinking"><summary>thinking</summary><div>{b.text}</div></details> : null)}
         {it.activity && <Activity activity={it.activity} />}
-        {convId && <GroundChip convId={convId} reply={gr} />}
         {it.model && <span className="model-chip" aria-label={`Model: ${modelName(it.model)}`}><Brand id={modelBrand(it.model)} size={12} title={`Answered by ${modelName(it.model)} (${it.model})`} /></span>}
       </div>
     )

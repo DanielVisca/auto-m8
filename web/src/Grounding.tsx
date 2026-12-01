@@ -50,17 +50,19 @@ export function openGrounding(convId: string, at: number, claim?: string) {
   dispatchEvent(new CustomEvent('perch-open-details'))
 }
 export const closeGrounding = () => { sel = null; subs.forEach(f => f(sel)) }
+// The mark on a reply toggles: open its breakdown and show its concerns in place, or close both.
+export function toggleGrounding(convId: string, at: number) { if (sel && sel.convId === convId && sel.at === at && !sel.claim) closeGrounding(); else openGrounding(convId, at) }
 function useSel() { const [s, set] = useState<Sel>(sel); useEffect(() => { subs.add(set); return () => { subs.delete(set) } }, []); return s }
 
 // ---------- inline: underline flagged sentences, "!" at the end of each ----------
 const H: any = (globalThis as any).Highlight
-const registry = new Map<string, { flag: Range[]; focus: Range[] }>()
+const registry = new Map<string, { flag: Range[]; warn: Range[]; focus: Range[] }>()
 function paint() {
   const reg = (globalThis as any).CSS?.highlights
   if (!reg || !H) return
-  const flag: Range[] = [], focus: Range[] = []
-  for (const v of registry.values()) { flag.push(...v.flag); focus.push(...v.focus) }
-  reg.set('g-flag', new H(...flag)); reg.set('g-focus', new H(...focus))
+  const flag: Range[] = [], warn: Range[] = [], focus: Range[] = []
+  for (const v of registry.values()) { flag.push(...v.flag); warn.push(...v.warn); focus.push(...v.focus) }
+  reg.set('g-flag', new H(...flag)); reg.set('g-warn', new H(...warn)); reg.set('g-focus', new H(...focus))
 }
 
 // Find a claim's sentence in the rendered text. Markdown, code and PR pills change the text, so match
@@ -102,29 +104,31 @@ export function Grounded({ convId, reply, children }: { convId?: string | null; 
   const key = useMemo(() => `${convId}:${reply?.at}:${Math.random()}`, [convId, reply?.at])
   const scrolled = useRef(0)
   const byClaim = useMemo(() => reply ? flagged(reply) : new Map<string, GFlag[]>(), [reply])
-  const focusClaim = s && reply && s.convId === convId && s.at === reply.at ? s.claim : undefined
+  const open = !!(s && reply && s.convId === convId && s.at === reply.at) // its breakdown is open: show every concern in place
+  const focusClaim = open ? s!.claim : undefined
   useLayoutEffect(() => {
     const el = ref.current
     if (!el || !reply) return
     const place = () => {
-      const flagRanges: Range[] = [], focus: Range[] = [], out: typeof badges = []
+      const flagRanges: Range[] = [], warnRanges: Range[] = [], focus: Range[] = [], out: typeof badges = []
       const box = el.getBoundingClientRect()
       for (const [claim, fs] of byClaim) {
-        if (worst(fs) !== 'high') continue // inline marks are for claims that clearly aren't what they say
+        const high = worst(fs) === 'high'
+        if (!high && !open) continue // until you open the breakdown, only clear problems are marked
         const r = rangeOf(el, claim)
         if (!r) continue
-        flagRanges.push(r)
+        ;(high ? flagRanges : warnRanges).push(r)
         const rects = r.getClientRects(), last = rects[rects.length - 1]
         if (last) out.push({ x: last.right - box.left + 2, y: last.top - box.top, claim, flags: fs })
       }
       if (focusClaim) { const r = rangeOf(el, focusClaim); if (r) { focus.push(r); if (s && scrolled.current !== s.n) { scrolled.current = s.n; (r.startContainer.parentElement ?? el).scrollIntoView({ block: 'center', behavior: 'smooth' }) } } }
-      registry.set(key, { flag: flagRanges, focus }); paint(); setBadges(out)
+      registry.set(key, { flag: flagRanges, warn: warnRanges, focus }); paint(); setBadges(out)
     }
     place()
     const ro = new ResizeObserver(() => place())
     ro.observe(el)
     return () => { ro.disconnect(); registry.delete(key); paint() }
-  }, [reply, byClaim, focusClaim, s?.n]) // eslint-disable-line
+  }, [reply, byClaim, focusClaim, open, s?.n]) // eslint-disable-line
   return (
     <div ref={ref} className="grounded">
       {children}
@@ -135,18 +139,23 @@ export function Grounded({ convId, reply, children }: { convId?: string | null; 
   )
 }
 
-// The quiet corner chip: "✓ 12" when every checkable claim traces to something, "! 2" when not.
-export function GroundChip({ convId, reply }: { convId: string; reply?: GReply }) {
+// The status mark, top right of each checked reply: a faint ✓ when nothing is off, an amber "!" ring
+// when a value is worth a glance, a red "!" when a claim doesn't match the work behind it. Clicking it
+// opens the breakdown and shows the concerns in place; clicking again hides them.
+export function GroundMark({ convId, reply }: { convId: string; reply?: GReply }) {
+  const s = useSel()
   if (!reply) return null
   const checked = reply.claims.filter(c => c.atoms.length || c.method === 'rule' && c.support).length
   const bad = new Set(reply.flags.filter(f => f.severity === 'high').map(f => f.claim)).size
   const glance = new Set(reply.flags.filter(f => f.severity !== 'high').map(f => f.claim)).size
   if (!checked && !bad && !glance) return null
-  return <button className={`g-chip ${bad ? 'bad' : ''}`} onClick={() => openGrounding(convId, reply.at)}
-    title={bad ? `${bad} claim${bad > 1 ? 's' : ''} in this reply don't match the work behind them. Click for the breakdown.`
-      : `${checked} claim${checked > 1 ? 's' : ''} checked against the work in this turn${glance ? `; ${glance} value${glance > 1 ? 's' : ''} it may have worked out itself, worth a glance` : '; none flagged'}. Click to see what each rests on.`}>
-    {bad ? `! ${bad}` : `✓ ${checked}`}{!bad && glance > 0 && <i className="g-dot" />}
-  </button>
+  const state = bad ? 'bad' : glance ? 'warn' : 'ok'
+  const on = !!s && s.convId === convId && s.at === reply.at
+  const title = bad ? `${bad} claim${bad > 1 ? 's' : ''} ${bad > 1 ? "don't" : "doesn't"} match the work behind ${bad > 1 ? 'them' : 'it'}`
+    : glance ? `${glance} value${glance > 1 ? 's' : ''} the agent may have worked out itself; worth a glance`
+    : `${checked} claim${checked > 1 ? 's' : ''} checked against the work in this turn; nothing off`
+  return <button className={`g-mark ${state} ${on ? 'on' : ''}`} onClick={e => { e.stopPropagation(); toggleGrounding(convId, reply.at) }}
+    title={`${title}. ${on ? 'Click to hide.' : 'Click for the breakdown.'}`} aria-label={`Grounding: ${title}`} aria-pressed={on}>{state === 'ok' ? '✓' : '!'}</button>
 }
 
 // ---------- the panel ----------

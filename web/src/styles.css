@@ -1678,11 +1678,14 @@ button.rail-cross:hover, button.rail-cross.on { background: color-mix(in srgb, #
 .g-badge { position: absolute; width: 15px; height: 15px; padding: 0; border-radius: 50%; border: none; background: var(--bad); color: #fff; font: 700 10px/15px system-ui, sans-serif; text-align: center; cursor: pointer; transform: translateY(1px); z-index: 1; }
 .g-badge.medium { background: var(--warn); }
 .g-badge:hover, .g-badge:focus-visible { outline: 2px solid color-mix(in srgb, var(--bad) 40%, transparent); outline-offset: 1px; }
-.g-chip { position: absolute; right: 22px; bottom: 0; background: none; border: none; padding: 2px 5px; font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--muted); opacity: .55; cursor: pointer; border-radius: 5px; }
-.msg:hover .g-chip, .g-chip:focus-visible { opacity: 1; }
-.g-chip:hover { background: var(--bg3); color: var(--fg); }
-.g-chip.bad { color: var(--bad); opacity: 1; font-weight: 600; }
-
+.g-mark { position: absolute; top: 3px; right: -26px; width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1.5px solid transparent; background: none; font: 700 10px/13px system-ui, sans-serif; text-align: center; cursor: pointer; z-index: 1; }
+.g-mark.ok { color: var(--ok); opacity: .45; font-size: 11px; }
+.msg:hover .g-mark.ok, .g-mark.ok.on, .g-mark:focus-visible { opacity: 1; }
+.g-mark.warn { color: var(--warn); border-color: var(--warn); opacity: .8; }
+.g-mark.bad { color: #fff; background: var(--bad); }
+.g-mark:hover, .g-mark.on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+@media (max-width: 960px) { .g-mark { right: 0; top: -8px; } }
+::highlight(g-warn) { text-decoration: underline wavy var(--warn); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 .details section.grounding { border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 10px; padding: 10px 12px; }
 .grounding h4 { align-items: center; }
 .g-verdict { font-weight: 600; font-size: 13px; margin: 2px 0 8px; }
@@ -1727,4 +1730,3 @@ details.g-group > summary.g-sub { cursor: pointer; }
 .g-ico { width: 12px; flex: none; text-align: center; color: var(--muted); }
 .g-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--muted); }
 .g-foot { margin-top: 10px; }
-.g-chip .g-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); margin-left: 4px; vertical-align: 1px; }
