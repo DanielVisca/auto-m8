@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { all, get } from './db.ts'
 import { originChain, originFor, originatedPrs, prSubject } from './origin.ts'
+import { scopeQuery } from './scope.ts'
 import { prBatch, ghExec, ghLimited, ghOffline, ghPressure } from './gh.ts'
 import { preview, prWorkers, snoozed } from './pr.ts'
 import { areaOf } from './prflow.ts'
@@ -23,7 +24,7 @@ const FIELDS = `url number title isDraft state createdAt updatedAt mergedAt revi
 const since = (days: number) => new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10)
 // Only your open PRs: review requests and mentions belong to other people's work.
 const SEARCHES: Record<string, string | (() => string)> = {
-  mine: 'is:pr is:open author:@me archived:false',
+  mine: () => scopeQuery('is:pr is:open author:@me archived:false'),
 }
 void since
 // One request per search: GitHub refuses the four combined (too heavy), and retries a 5xx.

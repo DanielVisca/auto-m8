@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { all, get } from './db.ts'
 import { toItems } from './transcript.ts'
 import { settings } from './settings.ts'
+import { scoutsOn } from './scope.ts'
 import { ownerName } from './owner.ts'
 import { activeNeed, needByKey, reportNeed, saveSync, syncValue, updateNeed, type Need } from './needsstore.ts'
 
@@ -111,7 +112,7 @@ export function captureApproval(a: { id: string; owner: string; what: string; ur
 let cloudBusy = 0
 export async function syncScoutNeeds(fetch: (path: string) => Promise<any>, now = Date.now()) {
   // No project yet: the indexer picks the key's own project on its next sync (indexer.ts ensureUser).
-  if (!settings.posthog.projectId) return
+  if (!settings.posthog.projectId || !scoutsOn()) return
   const interval = syncValue('cloudError') ? 2 * 60_000 : 15 * 60_000
   if ((cloudBusy && Date.now() - cloudBusy < 15 * 60_000) || now - Number(syncValue('cloudAttempt') ?? 0) < interval) return
   const mine = cloudBusy = Date.now()
