@@ -6,7 +6,10 @@
 //   was thrown away, every tick, so 39 good PRs never updated because of one bad one.
 // - When api.github.com was unreachable (VPN, wifi), every sync kept firing and failing on its own
 //   schedule. Now the first connection failure pauses GitHub calls with a growing back-off.
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DATA_DIR } from './settings.ts'
 import { promisify } from 'node:util'
 import { recordError, resolveErrors } from './errors.ts'
 import { db, all, run } from './db.ts'
@@ -91,8 +94,8 @@ function callerAndFn(stack = new Error().stack ?? ''): { caller: string; fn: str
   }
   return { caller: 'other', fn: '?' }
 }
-function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' | 'skipped', fn?: string) {
-  const h = Math.floor(Date.now() / HOUR) * HOUR
+function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' | 'skipped', fn?: string, at = Date.now()) {
+  const h = Math.floor(at / HOUR) * HOUR
   if (!usage.has(h)) { usage.set(h, new Map()); for (const k of usage.keys()) if (k < h - KEEP_HOURS * HOUR) usage.delete(k) }
   const m = usage.get(h)!
   const t = m.get(caller) ?? { calls: 0, failed: 0, limited: 0, skipped: 0, byResource: {} }
@@ -101,6 +104,41 @@ function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' 
   m.set(caller, t)
   dirty.add(`${h}|${caller}`)
 }
+// ---------- agent sessions' own gh calls ----------
+// Agents (Claude, Codex) run gh themselves, outside this wrapper. On Dec 1 the account's GraphQL
+// budget ran out while auto-m8's own pollers made ~900 calls/hour, so the rest came from somewhere
+// unmeasured. A shim on the PATH auto-m8 gives agents logs each call (time, conversation, the first
+// two words of the command, never its arguments) and execs the real gh; the log is folded into the
+// same per-hour tally under caller "agent", with the subcommand as the function.
+export const GH_SHIM_DIR = join(DATA_DIR, 'bin')
+const AGENT_LOG = join(DATA_DIR, 'gh-agent.log')
+export function installGhShim(): string | null {
+  try {
+    const real = execFileSync('/bin/sh', ['-c', 'command -v gh'], { encoding: 'utf8', env: { ...process.env, PATH: String(process.env.PATH ?? '').split(':').filter(d => d !== GH_SHIM_DIR).join(':') } }).trim()
+    if (!real) return null
+    mkdirSync(GH_SHIM_DIR, { recursive: true })
+    const shim = join(GH_SHIM_DIR, 'gh')
+    const body = `#!/bin/sh\n# auto-m8: count agent gh calls (see server/gh.ts), then run the real gh\nprintf '%s\\t%s\\t%s %s\\n' "$(date +%s)" "\${PERCH_CONVERSATION_ID:-}" "\${1:-}" "\$(printf '%s' "\${2:-}" | cut -c1-40)" >> ${JSON.stringify(AGENT_LOG)} 2>/dev/null\nexec ${JSON.stringify(real)} "$@"\n`
+    if (!existsSync(shim) || readFileSync(shim, 'utf8') !== body) { writeFileSync(shim, body); chmodSync(shim, 0o755) }
+    return shim
+  } catch (e) { console.error('[gh] agent shim not installed', e); return null }
+}
+// "api repos/PostHog/posthog/pulls/12" -> "api repos"; "pr view" stays.
+const agentFn = (cmd: string) => { const [a, b = ''] = cmd.split(' '); return a === 'api' ? `api ${b.replace(/^\//, '').split('/')[0] || '?'}` : `${a} ${b}`.trim() }
+export function ingestAgentGhLog() {
+  const taken = AGENT_LOG + '.ingest'
+  try { renameSync(AGENT_LOG, taken) } catch { return }
+  try {
+    for (const line of readFileSync(taken, 'utf8').split('\n')) {
+      const [ts, , cmd = ''] = line.split('\t')
+      if (!ts || !cmd.trim()) continue
+      const [a, b] = cmd.split(' ')
+      tally('agent', resourceOf([a, b]), 'ok', agentFn(cmd), Number(ts) * 1000)
+    }
+  } finally { try { unlinkSync(taken) } catch {} }
+}
+setInterval(() => { try { ingestAgentGhLog() } catch (e) { console.error('[gh] agent log', e) } }, 60_000).unref?.()
+
 // What GitHub said about the GraphQL budget at the last probe.
 export type GhBudget = { limit: number; used: number; remaining: number; resetAt: number; at: number }
 let lastBudget: GhBudget | null = null

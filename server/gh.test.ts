@@ -107,3 +107,14 @@ test('usage survives a flush to gh_usage', async () => {
   assert.ok(rows.some(r => JSON.parse(r.tally).byResource.core >= 1))
   assert.ok(gh.ghUsage(24 * 7).hours[0].total >= 1)
 })
+
+test('agent gh calls from the shim log land under caller "agent", by subcommand', async () => {
+  const { DATA_DIR } = await import('./settings.ts')
+  const now = Math.floor(Date.now() / 1000)
+  writeFileSync(join(DATA_DIR, 'gh-agent.log'), `${now}\tc1\tpr view\n${now}\tc1\tapi repos/PostHog/posthog/pulls/1\n${now}\tc2\tapi graphql\n\n`)
+  gh.ingestAgentGhLog()
+  const agent = gh.ghUsage(1).hours[0].callers.find((c: any) => c.caller === 'agent')!
+  assert.equal(agent.calls, 3)
+  assert.deepEqual(agent.byFn, { 'pr view': 1, 'api repos': 1, 'api graphql': 1 })
+  assert.deepEqual(agent.byResource, { graphql: 2, core: 1 })
+})

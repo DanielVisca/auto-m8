@@ -32,6 +32,7 @@ import { join } from 'node:path'
 import { blockerFor } from '../web/src/blockers.ts'
 import { status as connStatus } from './status.ts'
 import { all, get, run } from './db.ts'
+import { GH_SHIM_DIR, installGhShim } from './gh.ts'
 import { askMe, DATA_DIR, HOME, settings } from './settings.ts'
 import { agentsMdBytes, agentsMdKept, allMemoryLines } from './agentsync.ts'
 import { CODEX_LIMIT, threadMemory } from './codexbudget.ts'
@@ -117,6 +118,7 @@ function subWhy(from: string | undefined, tier: string) {
   return `switched from ${subOf(from).label}`
 }
 
+const ghShim = installGhShim()
 export function childEnv(configDir?: string, extra?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
   Object.assign(env, extra)
@@ -125,6 +127,8 @@ export function childEnv(configDir?: string, extra?: NodeJS.ProcessEnv) {
   // A token inherited from whatever launched auto-m8 would override every folder's own login, so all
   // Claude subscriptions would bill one account. Each claude process uses its folder's login instead.
   delete env.CLAUDE_CODE_OAUTH_TOKEN
+  // Agents' own gh calls go through a counting shim (gh.ts) so the GitHub budget they spend is visible.
+  if (ghShim) env.PATH = `${GH_SHIM_DIR}:${String(env.PATH ?? '').split(':').filter(d => d !== GH_SHIM_DIR).join(':')}`
   if (configDir && configDir !== join(env.HOME!, '.claude')) env.CLAUDE_CONFIG_DIR = configDir
   return env
 }
