@@ -103,6 +103,10 @@ const SIGN_HOOK = { PreToolUse: [
 ],
   PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: HEAVY_GATE, timeout: 10 }] }],
   PostToolUseFailure: [{ matcher: 'Bash', hooks: [{ type: 'command', command: HEAVY_GATE, timeout: 10 }] }], // a failed command frees its slot too
+  // Claude Code's Bash tool rebuilds PATH from the login shell, so the counting gh shim (gh.ts) on the
+  // process PATH reached ~1 in 10 agent gh calls. Its supported way in: a SessionStart hook appends an
+  // export to $CLAUDE_ENV_FILE, which every later Bash command loads.
+  SessionStart: [{ hooks: [{ type: 'command', command: `[ -n "$CLAUDE_ENV_FILE" ] && echo 'export PATH="${GH_SHIM_DIR}:$PATH"' >> "$CLAUDE_ENV_FILE"; true`, timeout: 10 }] }],
 }
 const agentLabel = (id: string) => {
   const by = get<{ by: string | null }>('select by from perch_started where id = ?', id)?.by
