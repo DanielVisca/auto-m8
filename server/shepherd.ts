@@ -233,7 +233,7 @@ const item = (n: any): Item | null => n ? { id: Number(n.databaseId ?? 0), autho
 export async function snapshots(urls: string[]): Promise<Map<string, Snapshot>> {
   const { prs, failed } = await prBatch(urls, url => `
       updatedAt state isDraft headRefOid reviewDecision body mergedAt mergeCommit { oid } labels(first: 20) { nodes { name } }
-      commits(last: 1) { nodes { commit { committedDate statusCheckRollup { id state contexts(first: 100) { ${checkContextFields(parse(url).number)} } } } } }
+      commits(last: 1) { nodes { commit { committedDate status { context(name: "perch/plan") { state } } statusCheckRollup { id state contexts(first: 100) { ${checkContextFields(parse(url).number)} } } } } }
       comments(last: 30) { nodes { databaseId author { login } body createdAt } }
       reviews(last: 20) { nodes { databaseId author { login } body state submittedAt } }
       reviewThreads(last: 60) { nodes { isResolved comments(last: 1) { nodes { databaseId author { login } body createdAt } } } }`, { size: 10, timeout: 60_000 })
@@ -241,15 +241,20 @@ export async function snapshots(urls: string[]): Promise<Map<string, Snapshot>> 
   const out = new Map<string, Snapshot>()
   for (const [url, p] of prs) {
     const rollup = p.commits.nodes[0]?.commit?.statusCheckRollup
+    // While CI runs (rollup PENDING/EXPECTED) GitHub has seen no failure yet (one flips the rollup to
+    // FAILURE), so the first page is enough: PostHog PRs carry 100+ checks, and paging through the rest
+    // on every full read of a running PR was most of the shepherd's GitHub calls (~440 of ~530/hour).
+    // perch/plan comes from the commit status directly, since it can sit on any page.
+    const running = rollup?.state === 'PENDING' || rollup?.state === 'EXPECTED'
     let contexts
-    try { contexts = await checkContexts(rollup, parse(url).number) }
+    try { contexts = running ? [...rollup.contexts.nodes] : await checkContexts(rollup, parse(url).number) }
     catch (e) { recordError('PR shepherd', e, `Reading all checks on ${url}`); continue }
     const checks = summarizeChecks(rollup?.state, contexts)
     out.set(url, {
       state: p.state, isDraft: p.isDraft, head: p.headRefOid, rollup: rollup?.state ?? null, fingerprint: fingerprintOf(p),
       headAt: Date.parse(p.commits.nodes[0]?.commit?.committedDate ?? '') || null,
       failing: checks.failing, ciFailure: checks.checks === 'failing',
-      planState: String((contexts as any[]).find(c => c?.context === 'perch/plan')?.state ?? '').toLowerCase() || null,
+      planState: String(p.commits.nodes[0]?.commit?.status?.context?.state ?? (contexts as any[]).find(c => c?.context === 'perch/plan')?.state ?? '').toLowerCase() || null,
       labels: p.labels.nodes.map((l: any) => l.name), reviewDecision: p.reviewDecision,
       body: String(p.body ?? ''), mergedAt: p.mergedAt ? Date.parse(p.mergedAt) : null, mergeSha: p.mergeCommit?.oid ?? null,
       threads: p.reviewThreads.nodes.map((t: any) => ({ resolved: t.isResolved, last: item(t.comments.nodes[0]) })),
