@@ -930,7 +930,7 @@ test('a GitHub budget spent by other tools on the account is reported as theirs 
   assert.equal(budgetNotice({ limit: 5000, used: 3000, remaining: 2000, resetAt, at: Date.now() }), null)
   const n = budgetNotice({ limit: 5000, used: 5000, remaining: 0, resetAt, at: Date.now() })!
   assert.match(n, /^GitHub budget: other tools on your GitHub account have used 5,000 of 5,000/)
-  assert.match(n, /auto-m8 made 0 GraphQL calls/)
+  assert.match(n, /auto-m8's GraphQL calls cost 0 points/)
   assert.ok(notPerchBug(n))
   // perch's own crashes are still fixable
   assert.ok(!notPerchBug('TypeError: Cannot read properties of undefined (reading \'map\')'))

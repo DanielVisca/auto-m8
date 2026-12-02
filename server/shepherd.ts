@@ -26,7 +26,7 @@ import { editLabels, setTitle } from './conversations.ts'
 import { link } from './context.ts'
 import { all, get, run } from './db.ts'
 import { recordError, resolveErrors } from './errors.ts'
-import { checkContextFields, checkContexts, summarizeChecks, ghOffline, isGhSkippedOffline, prBatch, ghExec } from './gh.ts'
+import { checkContextFields, checkContexts, summarizeChecks, ghOffline, isGhSkippedOffline, prBatch, ghExec, ghGraphql } from './gh.ts'
 import { activeShepherds, prWorktree } from './pr.ts'
 import { autonomyOn, settings, updateSettings } from './settings.ts'
 import { isPaused } from './pausehold.ts'
@@ -240,10 +240,13 @@ export async function snapshots(urls: string[]): Promise<Map<string, Snapshot>> 
       commits(last: 1) { nodes { commit { committedDate status { context(name: "perch/plan") { state } } statusCheckRollup { id state contexts(first: 100) { ${checkContextFields(parse(url).number)} } } } } }
       comments(last: 30) { nodes { databaseId author { login } body createdAt } }
       reviews(last: 20) { nodes { databaseId author { login } body state submittedAt } }
-      reviewThreads(last: 60) { nodes { isResolved comments(last: 1) { nodes { databaseId author { login } body createdAt } } } }`, { size: 10, timeout: 60_000 })
+      reviewThreads(last: 60) { nodes { id isResolved } }`, { size: 10, timeout: 60_000 })
   if (failed && !prs.size) throw failed
+  const lastComments = await openThreadLastComments([...prs.values()])
   const out = new Map<string, Snapshot>()
   for (const [url, p] of prs) {
+    const open = p.reviewThreads.nodes.filter((t: any) => !t.isResolved)
+    if (open.some((t: any) => !lastComments.has(t.id))) continue // couldn't read them: the next tick reads this PR again
     const rollup = p.commits.nodes[0]?.commit?.statusCheckRollup
     // While CI runs (rollup PENDING/EXPECTED) GitHub has seen no failure yet (one flips the rollup to
     // FAILURE), so the first page is enough: PostHog PRs carry 100+ checks, and paging through the rest
@@ -261,10 +264,26 @@ export async function snapshots(urls: string[]): Promise<Map<string, Snapshot>> 
       planState: String(p.commits.nodes[0]?.commit?.status?.context?.state ?? (contexts as any[]).find(c => c?.context === 'perch/plan')?.state ?? '').toLowerCase() || null,
       labels: p.labels.nodes.map((l: any) => l.name), reviewDecision: p.reviewDecision,
       body: String(p.body ?? ''), mergedAt: p.mergedAt ? Date.parse(p.mergedAt) : null, mergeSha: p.mergeCommit?.oid ?? null,
-      threads: p.reviewThreads.nodes.map((t: any) => ({ resolved: t.isResolved, last: item(t.comments.nodes[0]) })),
+      threads: p.reviewThreads.nodes.map((t: any) => ({ resolved: t.isResolved, last: t.isResolved ? null : item(lastComments.get(t.id)) })),
       comments: p.comments.nodes.map(item).filter(Boolean),
       reviews: p.reviews.nodes.map((r: any) => ({ ...item(r)!, state: r.state })),
     })
+  }
+  return out
+}
+
+// The last comment of each unresolved review thread, by thread id. Asking for every thread's last
+// comment inside the PR batch made GitHub charge for 60 nested reads per PR: 7 points per batch of
+// 10 PRs instead of 1, most of auto-m8's GraphQL budget. Only open threads raise events, and most
+// PRs have none, so they're read by id afterwards (100 threads cost 1 point).
+async function openThreadLastComments(prs: any[]): Promise<Map<string, any>> {
+  const ids = prs.flatMap(p => (p?.reviewThreads?.nodes ?? []).filter((t: any) => !t.isResolved).map((t: any) => String(t.id)))
+  const out = new Map<string, any>()
+  for (let i = 0; i < ids.length; i += 100) {
+    try {
+      const { data } = await ghGraphql(`{ nodes(ids: ${JSON.stringify(ids.slice(i, i + 100))}) { ... on PullRequestReviewThread { id comments(last: 1) { nodes { databaseId author { login } body createdAt } } } } }`, { timeout: 60_000 })
+      for (const t of data.nodes ?? []) if (t?.id) out.set(t.id, t.comments?.nodes?.[0] ?? null)
+    } catch (e) { recordError('PR shepherd', e, 'Reading the last comment on open review threads') }
   }
   return out
 }

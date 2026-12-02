@@ -56,7 +56,10 @@ export const clearGhRateLimits = () => { for (const k of Object.keys(limitedUnti
 // Calls per perch module per hour: which part of perch spends GitHub's budget. Kept in memory for a
 // week and written to gh_usage every minute, so a restart no longer wipes the history and the peaks
 // stay visible (before, /api/github/budget only ever showed the hours since the last restart).
-type Tally = { calls: number; failed: number; limited: number; skipped: number; byResource: Record<string, number>; byFn?: Record<string, number> }
+// points: GitHub's GraphQL rate-limit cost of those calls. One call is not one point: a batch of 10
+// PRs that reads each review thread's last comment costs 7, so counting calls made auto-m8's own
+// spend look like a third of what GitHub charged and the rest got blamed on other tools.
+type Tally = { calls: number; failed: number; limited: number; skipped: number; byResource: Record<string, number>; byFn?: Record<string, number>; points?: number; pointsByFn?: Record<string, number> }
 const usage = new Map<number, Map<string, Tally>>()
 const HOUR = 3600_000
 const KEEP_HOURS = 7 * 24
@@ -94,13 +97,15 @@ function callerAndFn(stack = new Error().stack ?? ''): { caller: string; fn: str
   }
   return { caller: 'other', fn: '?' }
 }
-function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' | 'skipped', fn?: string, at = Date.now()) {
+function tally(caller: string, r: GhResource, kind: 'ok' | 'failed' | 'limited' | 'skipped', fn?: string, at = Date.now(), points?: number) {
   const h = Math.floor(at / HOUR) * HOUR
   if (!usage.has(h)) { usage.set(h, new Map()); for (const k of usage.keys()) if (k < h - KEEP_HOURS * HOUR) usage.delete(k) }
   const m = usage.get(h)!
   const t = m.get(caller) ?? { calls: 0, failed: 0, limited: 0, skipped: 0, byResource: {} }
   if (kind === 'skipped') t.skipped++
-  else { t.calls++; t.byResource[r] = (t.byResource[r] ?? 0) + 1; if (fn) (t.byFn ??= {})[fn] = (t.byFn[fn] ?? 0) + 1; if (kind === 'failed') t.failed++; if (kind === 'limited') { t.failed++; t.limited++ } }
+  else { t.calls++; t.byResource[r] = (t.byResource[r] ?? 0) + 1; if (fn) (t.byFn ??= {})[fn] = (t.byFn[fn] ?? 0) + 1; if (kind === 'failed') t.failed++; if (kind === 'limited') { t.failed++; t.limited++ }
+    // A GraphQL call whose cost wasn't read (agent calls, --jq output) costs at least 1 point.
+    if (r === 'graphql') { const p = points ?? 1; t.points = (t.points ?? 0) + p; if (fn) (t.pointsByFn ??= {})[fn] = (t.pointsByFn[fn] ?? 0) + p } }
   m.set(caller, t)
   dirty.add(`${h}|${caller}`)
 }
@@ -153,7 +158,7 @@ export const setGhBudgetForTest = (b: GhBudget | null) => { lastBudget = b }
 export function ghUsage(maxHours = 24) {
   const since = Math.floor(Date.now() / HOUR) * HOUR - (maxHours - 1) * HOUR
   const hours = [...usage].filter(([h]) => h >= since).sort(([a], [b]) => b - a).map(([hour, m]) => ({
-    hour, total: [...m.values()].reduce((s, t) => s + t.calls, 0),
+    hour, total: [...m.values()].reduce((s, t) => s + t.calls, 0), points: [...m.values()].reduce((s, t) => s + (t.points ?? 0), 0),
     callers: [...m].map(([caller, t]) => ({ caller, ...t })).sort((a, b) => b.calls - a.calls),
   }))
   return { graphql: lastBudget, limited: Object.fromEntries(Object.entries(limitedUntil).filter(([, u]) => u > Date.now())), hours }
@@ -191,12 +196,13 @@ export const onGhBudget = new Set<(b: GhBudget) => void>()
 export function budgetNotice(b: GhBudget): string | null {
   if (!b.limit || b.used / b.limit < 0.8) return null
   const hours = ghUsage().hours
-  const top = hours[0]?.callers.slice(0, 4).map(c => `${c.caller} ${c.calls}`).join(', ')
+  const top = [...(hours[0]?.callers ?? [])].sort((x, y) => (y.points ?? 0) - (x.points ?? 0)).slice(0, 4).map(c => `${c.caller} ${c.points ?? 0}`).join(', ')
   const windowStart = b.resetAt - HOUR
-  const mine = hours.filter(h => h.hour + HOUR > windowStart).reduce((s, h) => s + h.callers.reduce((t, c) => t + (c.byResource.graphql ?? 0), 0), 0)
+  // GitHub's window doesn't line up with clock hours, so this counts the whole hours it overlaps.
+  const mine = hours.filter(h => h.hour + HOUR > windowStart).reduce((s, h) => s + h.callers.reduce((t, c) => t + (c.points ?? c.byResource.graphql ?? 0), 0), 0)
   const used = `${b.used.toLocaleString()} of ${b.limit.toLocaleString()} GitHub GraphQL points this hour (resets ${new Date(b.resetAt).toLocaleTimeString()})`
-  if (mine * 2 < b.used) return `GitHub budget: other tools on your GitHub account have used ${used}; auto-m8 made ${mine.toLocaleString()} GraphQL calls of those, and pauses its own until the reset.${top ? ` auto-m8's calls this hour: ${top}.` : ''}`
-  return `GitHub budget: auto-m8's account has used ${used}.${top ? ` auto-m8's calls this hour: ${top}.` : ''}`
+  if (mine * 2 < b.used) return `GitHub budget: other tools on your GitHub account have used ${used}; auto-m8's GraphQL calls cost ${mine.toLocaleString()} points of those, and pauses its own until the reset.${top ? ` auto-m8's GraphQL points this hour: ${top}.` : ''}`
+  return `GitHub budget: auto-m8's account has used ${used}.${top ? ` auto-m8's GraphQL points this hour: ${top}.` : ''}`
 }
 onGhBudget.add(b => {
   const n = budgetNotice(b)
@@ -223,20 +229,50 @@ export async function ghExec(args: string[], opts: { timeout?: number; maxBuffer
     tally(caller, r, 'skipped')
     throw Object.assign(new Error(`gh ${args.slice(0, 2).join(' ')}: skipped, GitHub's ${r} rate limit is used up (auto-m8 resumes at ${new Date(until).toLocaleTimeString()})`), { rateLimited: true, stdout: '', stderr: '' })
   }
+  const costed = withCost(args)
   try {
     // Timed as a span by latency.ts's subprocess instrumentation ("gh api graphql").
-    const out = await exec('gh', args, opts as any)
-    tally(caller, r, 'ok', fn)
-    return { stdout: String(out.stdout), stderr: String(out.stderr) }
+    const out = await exec('gh', costed ?? args, opts as any)
+    const { stdout, points } = costed ? takeCost(String(out.stdout)) : { stdout: String(out.stdout), points: undefined }
+    tally(caller, r, 'ok', fn, Date.now(), points)
+    return { stdout, stderr: String(out.stderr) }
   } catch (e: any) {
+    let points: number | undefined
+    if (costed && e?.stdout) { const t = takeCost(String(e.stdout)); e.stdout = t.stdout; points = t.points }
     const said = `${e?.stderr ?? ''} ${e?.stdout ?? ''} ${e?.message ?? ''}`
     if (RATE_LIMIT.test(said) && r !== 'none') {
-      tally(caller, r, 'limited')
+      tally(caller, r, 'limited', undefined, Date.now(), points ?? 0)
       // a secondary limit is about bursts, not one budget: pause all of perch's GitHub calls briefly
       noteGhRateLimited(/secondary|abuse/i.test(said) ? 'none' : r, await resetFor(r, said))
-    } else tally(caller, r, 'failed')
+    } else tally(caller, r, 'failed', undefined, Date.now(), points)
     throw e
   }
+}
+
+// Ask GitHub what a GraphQL query cost by adding `perchCost: rateLimit { cost }` to it (queries
+// only: mutations have no rateLimit field), unless gh post-processes the output (--jq, -i, paging).
+const COST_ALIAS = 'perchCost'
+export function withCost(args: string[]): string[] | null {
+  if (args[0] !== 'api' || args[1] !== 'graphql') return null
+  if (args.some(a => /^(-q|--jq|-t|--template|-i|--include|--paginate|--silent|--verbose)$/.test(a) || /^--(jq|template)=/.test(a))) return null
+  const at = args.findIndex((a, i) => i > 0 && /^(-f|--raw-field|-F|--field)$/.test(args[i - 1]) && a.startsWith('query='))
+  if (at < 0) return null
+  const q = args[at].slice('query='.length)
+  const brace = q.indexOf('{')
+  if (brace < 0 || /^\s*(mutation|subscription)\b/.test(q) || q.includes(COST_ALIAS)) return null
+  const out = [...args]
+  out[at] = `query=${q.slice(0, brace + 1)} ${COST_ALIAS}: rateLimit { cost } ${q.slice(brace + 1)}`
+  return out
+}
+// Read the cost back and remove it, so callers see exactly the reply they asked for.
+export function takeCost(stdout: string): { stdout: string; points: number | undefined } {
+  if (!stdout.includes(COST_ALIAS)) return { stdout, points: undefined }
+  try {
+    const body = JSON.parse(stdout)
+    const points = Number(body?.data?.[COST_ALIAS]?.cost)
+    if (body?.data) delete body.data[COST_ALIAS]
+    return { stdout: JSON.stringify(body), points: Number.isFinite(points) ? points : undefined }
+  } catch { return { stdout, points: undefined } }
 }
 
 // A short error: what gh said, not the 10 KB query it was given (that used to fill the stored

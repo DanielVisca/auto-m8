@@ -65,7 +65,7 @@ test('a spent GraphQL budget pauses GraphQL calls until the reset, counts them, 
   writeFileSync(join(bin, 'calls'), '')
   const reset = Math.floor(Date.now() / 1000) + 600
   // the rate-limit probe gets headers; everything else gets GitHub's rate-limit answer
-  fake(`case "$*" in *rateLimit*) printf 'HTTP/2.0 200 OK\\nX-Ratelimit-Limit: 5000\\nX-Ratelimit-Remaining: 0\\nX-Ratelimit-Used: 5000\\nX-Ratelimit-Reset: ${reset}\\n\\n{}'; exit 1;; esac
+  fake(`case "$*" in *"rateLimit { remaining }"*) printf 'HTTP/2.0 200 OK\\nX-Ratelimit-Limit: 5000\\nX-Ratelimit-Remaining: 0\\nX-Ratelimit-Used: 5000\\nX-Ratelimit-Reset: ${reset}\\n\\n{}'; exit 1;; esac
 echo x >> ${join(bin, 'calls')}
 echo '{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
 echo 'gh: API rate limit already exceeded for user ID 1.' >&2; exit 1`)
@@ -117,4 +117,25 @@ test('agent gh calls from the shim log land under caller "agent", by subcommand'
   assert.equal(agent.calls, 3)
   assert.deepEqual(agent.byFn, { 'pr view': 1, 'api repos': 1, 'api graphql': 1 })
   assert.deepEqual(agent.byResource, { graphql: 2, core: 1 })
+})
+
+test('GraphQL calls are counted in GitHub points, read from the query, and the reply comes back unchanged', async () => {
+  // The fake echoes the cost only if auto-m8 asked for it.
+  fake(`case "$*" in *"perchCost: rateLimit { cost }"*) echo '{"data":{"perchCost":{"cost":7},"p0":{"pullRequest":{"title":"a"}}}}';; *) echo '{"data":{}}';; esac`)
+  const before = gh.ghUsage(1).hours[0]?.callers.find((c: any) => c.caller === 'gh.test')?.points ?? 0
+  const r = await gh.ghExec(['api', 'graphql', '-f', 'query={ p0: repository(owner: "o", name: "r") { pullRequest(number: 1) { title } } }'])
+  assert.deepEqual(JSON.parse(r.stdout), { data: { p0: { pullRequest: { title: 'a' } } } })
+  const after = gh.ghUsage(1).hours[0].callers.find((c: any) => c.caller === 'gh.test')!.points ?? 0
+  assert.equal(after - before, 7)
+  // queries with variables get it too; mutations and --jq output are left alone
+  assert.match(gh.withCost(['api', 'graphql', '-f', 'query=query($n:Int!){repository(owner:"o",name:"r"){pullRequest(number:$n){title}}}', '-F', 'n=1'])![3], /^query=query\(\$n:Int!\)\{ perchCost: rateLimit \{ cost \} repository/)
+  assert.equal(gh.withCost(['api', 'graphql', '-f', 'query=mutation { addComment(input: {}) { clientMutationId } }']), null)
+  assert.equal(gh.withCost(['api', 'graphql', '-f', 'query={ viewer { login } }', '--jq', '.data']), null)
+  assert.equal(gh.withCost(['pr', 'view', '1']), null)
+})
+
+test('budget notice credits auto-m8 with the points its calls cost, not one per call', () => {
+  const at = Date.now() + 600_000
+  const n = gh.budgetNotice({ limit: 5000, used: 5000, remaining: 0, resetAt: at, at: Date.now() })!
+  assert.match(n, /GraphQL calls cost [\d,]+ points/)
 })

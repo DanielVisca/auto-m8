@@ -33,6 +33,7 @@ const offset = after ? Number(after[1]) : 0
 const contexts = { totalCount: nodes.length, nodes: nodes.slice(offset, offset + 100), pageInfo: { hasNextPage: offset + 100 < nodes.length, endCursor: String(offset + 100) } }
 const rollup = { id: 'rollup-original-head', state: ${JSON.stringify(options.rollup ?? 'FAILURE')}, contexts }
 const p = { updatedAt:'2026-11-14T04:00:00Z', title:'retry', number:135915, state:'OPEN', isDraft:false, headRefOid:'original-head', headRefName:'fix/retry', baseRefName:'master', reviewDecision:'APPROVED', author:{login:'author'}, body:'', labels:{nodes:[]}, commits:{nodes:[{commit:{oid:'original-head', committedDate:'2026-11-14T04:00:00Z', statusCheckRollup:rollup}}]}, comments:{totalCount:0,nodes:[]}, reviews:{nodes:[]}, latestReviews:{nodes:[]}, reviewThreads:{nodes:[]}, files:{nodes:[]}, ...${JSON.stringify(options.pr ?? {})} }
+if (q.includes('nodes(ids:')) { const ids = JSON.parse(q.match(/nodes\\(ids: (\\[[^\\]]*\\])/)[1]); console.log(JSON.stringify({ data: { nodes: ids.map(id => ({ id, comments: { nodes: [{ databaseId: 77, author: { login: 'reviewer' }, body: 'last word on ' + id, createdAt: '2026-11-14T05:00:00Z' }] } })) } })); process.exit(0) }
 if (after && ${!!options.brokenPage}) { console.log(JSON.stringify({data:{node:null},errors:[{message:'page unavailable'}]})); process.exit(1) }
 console.log(JSON.stringify({ data: after ? {node:rollup} : q.includes('p0:') ? {p0:{pullRequest:p},p1:{pullRequest:{...p,commits:{nodes:[]}}}} : {repository:{pullRequest:p}} }))
 `
@@ -217,4 +218,17 @@ test('a PR with CI running is re-read every few minutes, not every tick', async 
   writeFileSync(calls, '')
   await changedSnapshots([url], t + 6 * 60_000)
   assert.ok(queries().some(x => x.includes('reviewThreads')))
+})
+
+test('shepherd reads the last comment of open review threads only, by id, not nested in the PR batch', async () => {
+  fixture({ singlePage: true, pr: { reviewThreads: { nodes: [{ id: 'T_open', isResolved: false }, { id: 'T_done', isResolved: true }] } } })
+  const p = (await snapshots([url])).get(url)!
+  assert.deepEqual(p.threads.map(t => [t.resolved, t.last?.body ?? null]), [[false, 'last word on T_open'], [true, null]])
+  const qs = queries()
+  assert.ok(!qs.some(q => /reviewThreads[^}]*comments\(/.test(q)), 'no nested thread comments in the batch (60 reads per PR)')
+  const byId = qs.filter(q => q.includes('nodes(ids:'))
+  assert.equal(byId.length, 1)
+  assert.match(byId[0], /"T_open"/)
+  assert.doesNotMatch(byId[0], /T_done/)
+  assert.equal(detect(p, zero, true).events.filter(e => /review thread comment from reviewer/.test(e)).length, 1)
 })
