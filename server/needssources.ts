@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { all, get } from './db.ts'
 import { toItems } from './transcript.ts'
 import { settings } from './settings.ts'
-import { scoutsOn } from './scope.ts'
+import { inScope, keyInScope, scoutsOn } from './scope.ts'
 import { ownerName } from './owner.ts'
 import { activeNeed, needByKey, reportNeed, saveSync, syncValue, updateNeed, type Need } from './needsstore.ts'
 
@@ -61,6 +61,7 @@ export function captureLocalNeeds(busy: Set<string>, now = Date.now()) {
     saveSync(`chat:${c.id}`, version)
     const title = blockerTitle(text, c.display_title ?? 'Blocked work')
     const key = chatNeedKey(c.id, title, c.display_title)
+    if (!keyInScope(key)) continue
     if (blockerText(text)) reportNeed({ key, source: c.source === 'posthog-task' ? `PostHog ${c.origin ?? 'task'}` : c.started_by ?? 'chat', title, context: text, conversation_id: c.id, url: c.url }, now)
     else {
       const old = needByKey(`chat:${c.id}`) ?? (key !== `chat:${c.id}` ? needByKey(key) : undefined)
@@ -70,7 +71,7 @@ export function captureLocalNeeds(busy: Set<string>, now = Date.now()) {
   }
   for (const c of all<any>(`select c.*, coalesce(u.title, c.title, c.first_prompt) display_title from conversations c join user_state u on u.id = c.id where u.state = 'waiting' and coalesce(u.state_auto, 0) != 1`)) {
     const key = chatNeedKey(c.id, c.display_title)
-    if (!busy.has(c.id) && !needByKey(key)) reportNeed({ key, source: 'waiting chat', title: c.display_title ?? 'Waiting chat', context: lastReply(c) || 'Chat explicitly marked waiting; check whether it still needs the user.', conversation_id: c.id, url: c.url }, now)
+    if (!busy.has(c.id) && keyInScope(key) && !needByKey(key)) reportNeed({ key, source: 'waiting chat', title: c.display_title ?? 'Waiting chat', context: lastReply(c) || 'Chat explicitly marked waiting; check whether it still needs the user.', conversation_id: c.id, url: c.url }, now)
   }
   if (hasTable('attention')) for (const a of all<any>('select * from attention where verdict = 1')) {
     const c = get<any>('select title, url from conversations where id = ?', a.id)
@@ -86,6 +87,7 @@ export function captureLocalNeeds(busy: Set<string>, now = Date.now()) {
       context: `${d.context ?? ''}\nRecommendation: ${d.recommendation ?? ''}\nDecision status: ${d.status}${d.answer ? `; answer: ${d.answer}. Check that the work followed through.` : ''}`, conversation_id: d.conversation_id, url: d.url }, now)
   }
   if (hasTable('shepherd_watch')) for (const w of all<any>(`select * from shepherd_watch where stage = 'needs-you' or paused_reason like '%human%' or paused_reason like '%needs you%'`)) {
+    if (!inScope(w.url)) continue
     reportNeed({ key: `shepherd:${w.url}`, source: 'shepherd', title: `Unblock ${w.url.replace('https://github.com/', '').replace('/pull/', '#')}`, context: [w.stage, w.paused_reason, w.outcome].filter(Boolean).join('\n'), conversation_id: w.conversation_id, url: w.url }, now)
   }
 }

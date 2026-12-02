@@ -12,15 +12,20 @@ export const inScope = (urlOrSlug: string | null | undefined) => !urlOrSlug || !
 export const scopeQuery = (q: string) => [q, ...excludedOrgs().map(o => `-org:${o}`)].join(' ')
 export const scoutsOn = () => settings.github?.scouts !== false
 
-// Drop what an excluded org already left behind: its PR rows, the shepherds watching them and the
-// needs they raised. Chat transcripts stay (they belong to the Claude dir), but nothing new starts.
+// A needs key naming a PR of an excluded org (needssources chatNeedKey: `pr:Org/repo#n`).
+export const keyInScope = (key: string) => !/^pr:[^/]+\//.test(key) || inScope(key.slice(3))
+
+// Stop acting on what an excluded org already left behind. Nothing is deleted, so removing the exclusion
+// loses no PR history or shepherd watermarks (a stopped shepherd is turned back on by watching it again).
 export function purgeOutOfScope() {
   for (const org of excludedOrgs()) {
     const like = `https://github.com/${org}/%`
-    // The tables belong to other modules; one not created yet has nothing to drop.
-    const quiet = (sql: string, ...a: any[]) => { try { run(sql, ...a) } catch {} }
-    run(`delete from prs where lower(url) like ?`, like.toLowerCase())
-    quiet(`delete from shepherd_watch where lower(url) like ?`, like.toLowerCase())
-    quiet(`update needs set status = 'dismissed' where status not in ('resolved', 'dismissed') and (lower(url) like ? or lower(source_key) like ?)`, like.toLowerCase(), `%github.com/${org}/%`)
+    // The tables belong to other modules; one not created yet has nothing to stop.
+    const quiet = (sql: string, ...a: any[]) => { try { run(sql, ...a) } catch (e: any) { if (!/no such table/.test(String(e?.message))) throw e } }
+    quiet(`update prs set authored = 0 where authored = 1 and lower(url) like ?`, like)
+    quiet(`update shepherd_watch set enabled = 0, awaiting = null, pending = null, revive_at = null, stopped_at = ?, paused_reason = 'out of scope for this profile'
+      where lower(url) like ? and (enabled = 1 or revive_at is not null)`, Date.now(), like)
+    quiet(`update needs set status = 'dismissed' where status not in ('resolved', 'dismissed') and (lower(url) like ? or lower(source_key) like ? or lower(source_key) like ?)`,
+      like, `%github.com/${org}/%`, `pr:${org}/%`)
   }
 }
