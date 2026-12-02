@@ -11,7 +11,16 @@ const HOME = homedir()
 export const BASE_DIR = join(HOME, 'Library/Application Support/perch')
 const FILE = join(BASE_DIR, 'profiles.json')
 
-export type Profile = { id: string; label: string; color: string; port: number; dataDir: string; claudeDir: string; ghDir: string | null; enabled: boolean }
+export type Profile = { id: string; label: string; color: string; port: number; dataDir: string; claudeDir: string; ghDir: string | null; enabled: boolean
+  // What belongs to this profile (every other profile leaves it alone), and what it knowingly shares with others.
+  owns?: { orgs?: string[] }; shared?: string[] }
+
+// GitHub orgs other profiles own and this one doesn't. An org two profiles both list is an overlap, kept by both.
+export function orgsOwnedElsewhere(ps: Profile[], id: string) {
+  const lower = (p?: Profile) => (p?.owns?.orgs ?? []).map(o => o.trim().toLowerCase()).filter(Boolean)
+  const mine = new Set(lower(ps.find(p => p.id === id)))
+  return [...new Set(ps.filter(p => p.id !== id).flatMap(lower))].filter(o => !mine.has(o))
+}
 
 // Work is what perch has always been: the default data folder, ~/.claude, your default gh login.
 const DEFAULTS: Profile[] = [

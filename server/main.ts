@@ -564,7 +564,7 @@ route('GET', '/api/conversations/:id/carry', (m, _r, _s, q) => carryText(decodeU
 route('POST', '/api/conversations/:id/carry', async (m, req) => { const b = await body(req); return carryTo(decodeURIComponent(m[1]), String(b.to ?? ''), b.mode === 'full' ? 'full' : 'brief') })
 route('POST', '/api/import', async (_m, req) => { const r = importCarry((await body(req)) as any); broadcast('conversations'); return r })
 route('GET', '/api/profile', () => ({ current: profile.id, profiles: profiles().map(p => ({ id: p.id, label: p.label, color: p.color, port: p.port, enabled: p.enabled })) }))
-route('GET', '/api/profile/:id/status', async m => { const p = profiles().find(x => x.id === m[1]); if (!p) throw new Error('No such profile.'); return { ...await readiness(p), claudeDir: p.claudeDir, ghDir: p.ghDir } })
+route('GET', '/api/profile/:id/status', async m => { const p = profiles().find(x => x.id === m[1]); if (!p) throw new Error('No such profile.'); return { ...await readiness(p), claudeDir: p.claudeDir, ghDir: p.ghDir, owns: p.owns ?? {}, shared: p.shared ?? [] } })
 route('POST', '/api/profile/:id/enable', async (m, req) => { const on = (await body(req)).on !== false; saveProfiles(ps => ps.map(p => p.id === m[1] ? { ...p, enabled: on } : p)); return { ok: true } })
 route('POST', '/api/skills/:name/carry', async (m, req) => carrySkill(decodeURIComponent(m[1]), String((await body(req)).to ?? '')))
 route('POST', '/api/skills/import', async (_m, req) => importSkill((await body(req)) as any))
