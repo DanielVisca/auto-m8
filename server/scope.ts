@@ -2,10 +2,14 @@
 // to the same GitHub account, so "my PRs" (author:@me) alone would show work PRs in Personal and let
 // its shepherds, needs checks and Claude subscription work on them. excludeOrgs drops those orgs at
 // the source (every PR search), and PostHog scouts only sync where scouts is on.
-import { settings } from './settings.ts'
+import { settings, UNDER_TEST } from './settings.ts'
+import { orgsOwnedElsewhere, profiles, PROFILE_ID } from './profile.ts'
 import { run } from './db.ts'
 
-export const excludedOrgs = () => (settings.github?.excludeOrgs ?? []).map(o => o.trim().toLowerCase()).filter(Boolean)
+// Orgs another profile owns (profiles.json `owns`), plus any this profile's settings exclude by hand.
+export const excludedOrgs = () => [...new Set([// Tests don't read this Mac's profiles.json.
+  ...(UNDER_TEST ? [] : orgsOwnedElsewhere(profiles(), PROFILE_ID)),
+  ...(settings.github?.excludeOrgs ?? []).map(o => o.trim().toLowerCase()).filter(Boolean)])]
 export const orgOf = (urlOrSlug: string) => urlOrSlug.replace(/^https?:\/\/github\.com\//i, '').split('/')[0]?.toLowerCase() ?? ''
 export const inScope = (urlOrSlug: string | null | undefined) => !urlOrSlug || !excludedOrgs().includes(orgOf(urlOrSlug))
 // GitHub search negation for a query string: `-org:PostHog`.

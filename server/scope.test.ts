@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { run, get } from './db.ts'
 import { watched } from './shepherdstore.ts'
 import './needsstore.ts'
+import { orgsOwnedElsewhere } from './profile.ts'
 import { settings } from './settings.ts'
 import { excludedOrgs, inScope, keyInScope, orgOf, purgeOutOfScope, scopeQuery, scoutsOn } from './scope.ts'
 
@@ -32,4 +33,11 @@ test('excluded org is dropped from searches, urls and leftover rows', () => {
   assert.equal(get<any>(`select count(*) n from prs where url like '%DanielVisca%'`).n, 1)
   assert.equal(get<any>(`select count(*) n from shepherd_watch where url like '%PostHog%'`).n, 1, 'history is kept')
   assert.ok(!watched().some(w => /PostHog/.test(w.url)))
+})
+
+test('a profile leaves alone what another owns, and keeps declared overlaps', () => {
+  const p = (id: string, orgs: string[]) => ({ id, owns: { orgs } }) as any
+  const ps = [p('work', ['PostHog', 'Shared']), p('personal', ['DanielVisca', 'shared'])]
+  assert.deepEqual(orgsOwnedElsewhere(ps, 'personal'), ['posthog'])
+  assert.deepEqual(orgsOwnedElsewhere(ps, 'work'), ['danielvisca'])
 })
