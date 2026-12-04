@@ -567,6 +567,20 @@ async function maybeMerge(url: string, w: any, pr: Snapshot, isRunning: (id: str
   run('update shepherd_watch set conversation_id = ?, handled_merge = ? where url = ?', id, pr.head, url)
 }
 
+// The files a merged PR changed, to tell which deploys carry it. Merged PRs don't change, so each
+// answer is kept; null (unread, or too many to list) falls back to the main deploy.
+const filesOf = new Map<string, string[] | null>()
+async function changedFiles(url: string): Promise<string[] | null> {
+  if (filesOf.has(url)) return filesOf.get(url)!
+  const p = parse(url)
+  try {
+    const out = (await ghExec(['api', '--paginate', `repos/${p.slug}/pulls/${p.number}/files?per_page=100`, '--jq', '.[].filename'], { timeout: 60_000, maxBuffer: 20e6 })).stdout.split('\n').filter(Boolean)
+    const files = out.length && out.length < 3000 ? out : null
+    filesOf.set(url, files)
+    return files
+  } catch { return null }
+}
+
 // After the merge: wait for the deploy, verify right away and two hours after the merge.
 async function production(url: string, w: any, pr: Snapshot, isRunning: (id: string) => boolean) {
   if (w.stage === 'verified' || w.stage === 'failed' || w.stage === 'handed-off') return
@@ -642,7 +656,7 @@ async function production(url: string, w: any, pr: Snapshot, isRunning: (id: str
   const sha = w.merge_sha ?? pr.mergeSha
   if (round === 1 && sha && c.profile?.live.kind === 'deployments' && c.profile.live.environments?.length) {
     try {
-      const l = await liveCheck(parse(url).slug, sha, w.merged_at ?? mergedAt, c.profile.live.environments)
+      const l = await liveCheck(parse(url).slug, sha, w.merged_at ?? mergedAt, c.profile.live.environments, await changedFiles(url))
       if (l.live) c.live = l.detail
       else if (Date.now() - (w.merged_at ?? mergedAt) < 3 * 60 * MIN) {
         run('update shepherd_watch set verify_due_at = ?, outcome = ? where url = ?', Date.now() + 5 * MIN, `merged; waiting for the deploy (${l.detail})`.slice(0, 400), url)

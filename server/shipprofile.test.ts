@@ -137,3 +137,53 @@ test('live check counts only the main deploy when a repo also deploys single ser
   assert.deepEqual(mainTasks([d('deploy:mcp'), d('deploy:node')]).map(x => x.task), ['deploy:mcp', 'deploy:node'])
   assert.deepEqual(mainTasks([d(''), d('deploy')]).map(x => x.task), ['', 'deploy'])
 })
+
+// PR 139307 (2026-12-04): a nodejs-only change. Its merge commit reached deploy:node in both regions;
+// the web deploy carrying it was still in progress, and hog-publish / mobile-production never run
+// for a commit like this. The profile listed all four environments.
+const deps139307 = (() => {
+  const row = (at: string, env: string, task: string, sha: string, state: string) => ({ at: `2026-12-04T${at}Z`, env, task, sha, state })
+  const list = [
+    row('19:36:14', 'prod-eu', 'deploy', 'cc159cdc1e', 'IN_PROGRESS'),
+    row('19:36:13', 'prod-us', 'deploy', 'cc159cdc1e', 'IN_PROGRESS'),
+    row('19:27:02', 'prod-us', 'deploy:node', '97f7a1d232', 'SUCCESS'),
+    row('19:23:13', 'prod-eu', 'deploy:node', '97f7a1d232', 'SUCCESS'),
+    row('19:15:37', 'prod-eu', 'deploy', '637a6d6c7f', 'SUCCESS'),
+    row('19:15:13', 'prod-us', 'deploy', '637a6d6c7f', 'SUCCESS'),
+    row('19:10:36', 'prod-eu', 'deploy:recording-rasterizer', '97f7a1d232', 'INACTIVE'),
+    row('19:09:31', 'prod-us', 'deploy:recording-rasterizer', '97f7a1d232', 'INACTIVE'),
+    row('19:05:44', 'prod-us', 'deploy:mcp', '61475593d8', 'SUCCESS'),
+    row('18:59:56', 'prod-eu', 'deploy:node', '5089222fb1', 'INACTIVE'),
+    row('18:58:42', 'prod-us', 'deploy:node', '5089222fb1', 'INACTIVE'),
+    row('18:48:53', 'prod-eu', 'deploy:capture-logs', '5089222fb1', 'SUCCESS'),
+    row('18:41:13', 'prod-eu', 'deploy:feature-flags', '5089222fb1', 'SUCCESS'),
+    row('10:00:00', 'mobile-production', 'deploy', 'aaaaaaaaaa', 'SUCCESS'),
+  ]
+  for (let i = 0; i < 20; i++) list.push(row(`0${i % 10}:00:00`, i % 2 ? 'prod-us' : 'prod-eu', 'deploy', `old${i}`, 'INACTIVE'))
+  return list
+})()
+const ENVS = ['hog-publish', 'mobile-production', 'prod-eu', 'prod-us']
+
+test('live targets: a nodejs-only PR waits on deploy:node in the busy environments, not hog-publish or mobile', async () => {
+  const { liveTargets } = await import('./shipprofile.ts')
+  const files = ['nodejs/src/ingestion/pipelines/ai/metrics.ts', 'nodejs/src/ingestion/pipelines/ai/tools/extract-tool-calls.ts']
+  const r = liveTargets(deps139307, ENVS, files)
+  assert.deepEqual(r.targets, [{ env: 'prod-eu', tasks: ['deploy:node'] }, { env: 'prod-us', tasks: ['deploy:node'] }])
+  assert.deepEqual(r.skipped, ['hog-publish', 'mobile-production'])
+  // The deploy:node runs after the merge, newest first; the compare then finds 97f7a1d232 carries it.
+  assert.deepEqual(candidates(deps139307.filter(d => d.task === 'deploy:node'), 'prod-us', Date.parse('2026-12-04T18:49:33Z')).map(d => d.sha), ['97f7a1d232', '5089222fb1'])
+})
+
+test('live targets stay conservative: unclaimed files, unknown files or a matching env keep the old rule', async () => {
+  const { liveTargets } = await import('./shipprofile.ts')
+  // A Python file no service claims: the main deploy decides (PR 142446's lesson).
+  assert.deepEqual(liveTargets(deps139307, ENVS, ['nodejs/src/a.ts', 'posthog/api/x.py']).targets.map(t => t.tasks), [null, null])
+  // Files unknown: main deploy, busy environments only.
+  assert.deepEqual(liveTargets(deps139307, ENVS, null).targets, [{ env: 'prod-eu', tasks: null }, { env: 'prod-us', tasks: null }])
+  // A PR touching mobile/ keeps waiting on mobile-production.
+  assert.ok(liveTargets(deps139307, ENVS, ['mobile/app/x.ts']).targets.some(t => t.env === 'mobile-production'))
+  // No deployment history for any listed environment: every one counts, as before.
+  assert.deepEqual(liveTargets([], ['prod'], ['a/b.ts']).targets, [{ env: 'prod', tasks: null }])
+  // A Rust service folder maps to its own task.
+  assert.deepEqual(liveTargets(deps139307, ENVS, ['rust/feature-flags/src/lib.rs']).targets.find(t => t.env === 'prod-eu')?.tasks, ['deploy:feature-flags'])
+})

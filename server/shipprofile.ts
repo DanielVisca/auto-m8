@@ -404,16 +404,57 @@ export function mainTasks<T extends { task: string }>(deps: T[]): T[] {
   return main.length && main.length < deps.length ? main : deps
 }
 
-export async function liveCheck(slug: string, mergeSha: string, mergedAt: number, envs: string[]): Promise<LiveCheck> {
+// Which deployments say a PR is live, from the files it changed. A repo lists every environment it
+// ever deployed to (hog-publish, mobile-production next to prod-us and prod-eu), and most never run
+// for a given commit; requiring all of them kept a node-only PR "deploying" after its node services
+// had shipped it (PR 139307, 2026-12-04). So:
+// - environments that carry under a tenth of the recent deployments count only when their name
+//   matches a path the PR changed; the busy ones always count;
+// - inside an environment, when every changed file sits under a per-service task's folder
+//   ("deploy:node" for nodejs/...), those services' deploys decide; otherwise (any file no service
+//   claims, or files unknown) the main deploy does, as before.
+export type LiveTarget = { env: string; tasks: string[] | null } // null: mainTasks of the candidates
+const GENERIC = new Set(['prod', 'production', 'staging', 'publish', 'deploy', 'release', 'us', 'eu', 'main', 'live', 'app'])
+const segs = (f: string) => f.toLowerCase().split('/').slice(0, -1).map(s => s.replace(/_/g, '-'))
+const claims = (seg: string, name: string) => seg === name || (name.length >= 4 && seg.startsWith(name))
+export function liveTargets(deps: RawRepo['deployments'], envs: string[], files: string[] | null): { targets: LiveTarget[]; skipped: string[] } {
+  const share = new Map<string, number>()
+  for (const d of deps) if (envs.includes(d.env)) share.set(d.env, (share.get(d.env) ?? 0) + 1)
+  const total = [...share.values()].reduce((a, b) => a + b, 0)
+  const major = envs.filter(e => total && (share.get(e) ?? 0) >= total * 0.1)
+  const paths = (files ?? []).map(segs)
+  const named = (e: string) => e.toLowerCase().split(/[-_ ]+/).some(t => !GENERIC.has(t) && t.length >= 3 && paths.some(ss => ss.some(s => s === t)))
+  const keep = major.length ? envs.filter(e => major.includes(e) || named(e)) : envs
+  const targets = keep.map(env => {
+    const services = [...new Set(deps.filter(d => d.env === env && d.task.startsWith('deploy:')).map(d => d.task.slice(7)))]
+    if (!files?.length || !services.length) return { env, tasks: null }
+    const hit = new Set<string>()
+    for (const ss of paths) {
+      const by = services.filter(s => ss.some(seg => claims(seg, s.toLowerCase())))
+      if (!by.length) return { env, tasks: null }
+      by.forEach(s => hit.add(s))
+    }
+    return { env, tasks: [...hit].sort().map(s => `deploy:${s}`) }
+  })
+  return { targets, skipped: envs.filter(e => !keep.includes(e)) }
+}
+
+export async function liveCheck(slug: string, mergeSha: string, mergedAt: number, envs: string[], files: string[] | null = null): Promise<LiveCheck> {
   const deps = await recentDeployments(slug)
+  const { targets, skipped } = liveTargets(deps, envs, files)
   const parts: string[] = []
   let all = true
-  for (const env of envs) {
-    let hit: RawRepo['deployments'][number] | null = null
-    // Oldest of the newest first: the first deployment that carried it.
-    for (const d of mainTasks(candidates(deps, env, mergedAt)).reverse()) if (await includes(slug, mergeSha, d.sha)) { hit = d; break }
-    if (hit) parts.push(`${env}: ${hit.task || 'deploy'} of ${hit.sha.slice(0, 10)} at ${hit.at}`)
-    else { all = false; parts.push(`${env}: no successful deployment containing it yet`) }
+  for (const { env, tasks } of targets) {
+    for (const task of tasks ?? [null]) {
+      let hit: RawRepo['deployments'][number] | null = null
+      const cands = task ? candidates(deps.filter((d: RawRepo['deployments'][number]) => d.task === task), env, mergedAt) : mainTasks(candidates(deps, env, mergedAt))
+      // Oldest of the newest first: the first deployment that carried it.
+      for (const d of cands.reverse()) if (await includes(slug, mergeSha, d.sha)) { hit = d; break }
+      const label = task ? `${env} ${task}` : env
+      if (hit) parts.push(`${label}: ${hit.task || 'deploy'} of ${hit.sha.slice(0, 10)} at ${hit.at}`)
+      else { all = false; parts.push(`${label}: no successful deployment containing it yet`) }
+    }
   }
-  return { live: all, detail: parts.join('; ') }
+  if (skipped.length) parts.push(`not waited on (rarely deployed, not touched by this PR): ${skipped.join(', ')}`)
+  return { live: all && targets.length > 0, detail: parts.join('; ') }
 }
