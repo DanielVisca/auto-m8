@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ago, api, post, sendChat, shell, useLive } from './api'
 import { Brand, brandFor } from './Brand'
 import { ProfilesCard } from './Profile'
-import { ClaudeBillingCard, ClaudeSubsCard } from './ClaudeAccounts'
+import { ClaudeBillingCard, ClaudeSubsCard, useClaudeSubs } from './ClaudeAccounts'
 import { PrSpendCard, SpendCard } from './Spend'
 import { useBrowser } from './BrowserView'
 import { Kits } from './Kits'
@@ -65,8 +65,10 @@ function AgentBrowser({ settings, save }: { settings: any; save: (p: any) => any
 }
 
 // Settings is split into tabs, listed in a side panel. The tab rides in the hash (#settings/spend), so links can open one.
-const TABS: [string, string, string][] = [['general', 'General', 'Your name, autonomy, decisions, look and window'], ['layout', 'Layout & UI', 'Preview, try and favourite layouts, or make your own'], ['connections', 'Connections', 'Claude, GitHub, PostHog, MCP servers, phone'], ['chats', 'Chats & browser', 'Defaults for new chats and the agent browser'], ['accounts', 'Accounts', 'Claude profiles auto-m8 runs as'], ['models', 'Models', 'Routing and local models'], ['spend', 'Spend', 'AI spend, per PR, and subscription usage'], ['health', 'Health', 'Availability, search learning, missing capabilities']]
-const tabFromHash = () => { const t = location.hash.split('/')[1]; return TABS.some(x => x[0] === t) ? t : null }
+const TABS: [string, string, string][] = [['general', 'General', 'Your name, autonomy, decisions, look, window and phone'], ['layout', 'Layout & UI', 'Preview, try and favourite layouts, or make your own'], ['models', 'Models', 'Claude subscriptions, Codex / OpenAI, local models and routing'], ['context', 'Context', 'What agents can read and reach: GitHub, PostHog, notes, MCP servers, transcripts'], ['chats', 'Chats & browser', 'Defaults for new chats and the agent browser'], ['accounts', 'Profiles', 'Separate auto-m8 profiles, each with its own data and logins'], ['spend', 'Spend', 'AI spend, per PR, and subscription usage'], ['health', 'Health', 'Availability, search learning, missing capabilities']]
+// Old links (#settings/connections, blocker cards) land on the tab that holds those things now.
+const ALIAS: Record<string, string> = { connections: 'context' }
+const tabFromHash = () => { const r = location.hash.split('/')[1]; const t = ALIAS[r] ?? r; return TABS.some(x => x[0] === t) ? t : null }
 
 type Mcp = { name: string; target: string; status: string; kind: string }
 
@@ -74,7 +76,7 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
   const { data: st, reload } = useLive<any>('/api/status', ['status', 'chats', 'terms'])
   const [refreshing, setRefreshing] = useState(false)
   const save = (patch: any) => api.send('PUT', '/api/settings', patch)
-  const [tab, setTab] = useState(() => tabFromHash() ?? localStorage.getItem('perch.settingsTab') ?? 'general')
+  const [tab, setTab] = useState(() => { const saved = localStorage.getItem('perch.settingsTab') ?? 'general'; return tabFromHash() ?? ALIAS[saved] ?? saved })
   const pick = (k: string) => { setTab(k); localStorage.setItem('perch.settingsTab', k); history.replaceState(null, '', `#settings/${k}`) }
   useEffect(() => { const f = () => { const t = tabFromHash(); if (t) setTab(t) }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, [])
   if (!settings || !st) return <div className="pad muted">…</div>
@@ -154,21 +156,24 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
         )}
         <div className="field">Browser <a href={st.server.url} target="_blank" rel="noreferrer">{st.server.url}</a> <span className="muted small">the same app, in any browser</span></div>
       </section>
+      {!shell.isElectron && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' ? null : <PhoneAccess />}
       </>}
-      {tab === 'connections' && <>
+      {tab === 'context' && <>
       <section className="card">
-        <h3>Connections</h3>
-        <Line ok={st.claude?.loggedIn} label="Claude" value={st.claude?.loggedIn ? `${st.claude.email} · ${st.claude.subscriptionType ?? ''} · ${st.claudeVersion ?? ''}` : st.claude?.error ?? 'checking…'}
-          action={!st.claude?.loggedIn && st.claudeLogin?.state !== 'waiting' && <button onClick={() => post('/api/claude/login')}>Log in</button>}
-          hint={st.claude?.loginExpiresAt ? `login renews by ${new Date(st.claude.loginExpiresAt).toLocaleDateString()}` : ''} />
-        <ClaudeLogin login={st.claudeLogin} />
-        <Line ok={st.gh?.ok} label="GitHub" value={st.gh?.ok ? st.gh.account : st.gh?.error ?? 'checking…'} hint="PR status comes from the gh CLI"
+        <h3>Product & code</h3>
+        <div className="muted small">Where agents read your work from and act on it.</div>
+        <Line ok={st.gh?.ok} label="GitHub" value={st.gh?.ok ? st.gh.account : st.gh?.error ?? 'checking…'} hint="PRs, reviews and CI, through the gh CLI"
           action={!st.gh?.ok && <button onClick={() => onTerminal('gh auth login', 'gh login')}>Log in</button>} />
         <PosthogKey status={st.posthog} settings={settings} save={save} />
-        <PangramKey />
+        <Line ok={st.posthog?.ok} label="PostHog tasks" value={st.posthog?.ok ? `${st.posthog.tasks} tasks (Slack, desktop, scouts, ReviewHog)` : st.posthog?.error ?? '—'}
+          hint={st.posthog?.lastSync ? (a => a === 'now' ? 'synced just now' : `synced ${a} ago`)(ago(st.posthog.lastSync)) : ''} />
+      </section>
+      <section className="card">
+        <h3>Notes & writing</h3>
         <Line ok={st.appleNotes?.access === 'granted'} label="Apple Notes"
           value={st.appleNotes?.access === 'granted' ? `${st.appleNotes.count} notes, searchable` : st.appleNotes?.access === 'missing' ? 'Notes isn’t set up on this Mac' : 'Needs Full Disk Access to read your notes (read-only)'}
           action={st.appleNotes?.access === 'needs-access' && <button onClick={() => post('/api/applenotes/grant')} title="Opens Privacy → Full Disk Access. Add node (/opt/homebrew/Cellar/node/…/bin/node), then restart auto-m8.">Grant access</button>} />
+        <PangramKey />
       </section>
       <section className="card">
         <div className="card-head">
@@ -188,15 +193,12 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
           </details>
         )}
       </section>
-      {!shell.isElectron && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' ? null : <PhoneAccess />}
       <section className="card">
-        <div className="card-head"><h3>Sources</h3><button onClick={() => post('/api/reindex')}>Reindex</button></div>
+        <div className="card-head"><h3>Conversation history</h3><button onClick={() => post('/api/reindex')}>Reindex</button></div>
         {settings.sources.map((s: any) => (
           <Line key={s.id} ok={!st.index[s.id]?.error && st.index[s.id]?.files > 0} label={s.label}
             value={st.index[s.id] ? `${st.index[s.id].files} transcripts` : '—'} hint={s.dir.replace(/^\/Users\/[^/]+/, '~')} />
         ))}
-        <Line ok={st.posthog?.ok} label="PostHog tasks" value={st.posthog?.ok ? `${st.posthog.tasks} tasks (Slack, desktop, scouts, ReviewHog)` : st.posthog?.error ?? '—'}
-          hint={st.posthog?.lastSync ? `synced ${ago(st.posthog.lastSync)} ago` : ''} />
         <div className="muted small">Claude Code deletes transcripts after <code>cleanupPeriodDays</code> (30 by default). Raise it in <code>~/.claude/settings.json</code> so old conversations stay searchable here.</div>
       </section>
       </>}
@@ -217,16 +219,14 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
       </section>
       <AgentBrowser settings={settings} save={save} />
       </>}
-      {tab === 'accounts' && <>
-      <ProfilesCard onTerminal={onTerminal} />
-      <ClaudeSubsCard Login={ClaudeLogin} />
-      <ClaudeBillingCard />
-      </>}
+      {tab === 'accounts' && <ProfilesCard onTerminal={onTerminal} />}
       {tab === 'models' && <>
+      <ModelsOverview st={st} />
       <ClaudeSubsCard Login={ClaudeLogin} />
-      <ClaudeBillingCard />
-      <Routing />
+      <CodexCard onTerminal={onTerminal} />
       <LocalModels settings={settings} save={save} />
+      <Routing />
+      <ClaudeBillingCard />
       </>}
       {tab === 'spend' && <>
       <SpendCard />
@@ -640,11 +640,8 @@ function LocalModels({ settings, save }: { settings: any; save: (p: any) => any 
   if (!data) return null
   const L = settings.local
   return (
-    <section className="card">
-      <h3>Models</h3>
-      <div className="muted small">Claude (your plan) and Codex (your ChatGPT plan) are peers: Auto uses either, each covers for the other when it hits a limit or is signed out, and they share the conversation, auto-m8 tools, MCP servers, instructions, memory and skills. Either can hand a job to the other with <code>delegate</code> (engine: codex or claude).</div>
-      <div className="small">Codex: {data.codex?.ok ? <span>signed in{data.codex.default ? ` · default ${data.codex.default}` : ''}{data.codex.models?.length ? ` · ${data.codex.models.length} models in the model menu` : ''}</span> : <span className="bad">{data.codex?.why ?? 'unknown'}</span>}</div>
-      <h3>Local models</h3>
+    <section className="card" id="models-local">
+      <h3>Local models · Ollama</h3>
       {!data.running ? (
         <div className="muted small">Ollama isn’t running. Start the Ollama app (it’s installed) and local models show up here.</div>
       ) : (
@@ -677,6 +674,56 @@ function LocalModels({ settings, save }: { settings: any; save: (p: any) => any 
           )}
         </>
       )}
+    </section>
+  )
+}
+
+// Every model provider at a glance: is it connected, how many accounts, and a jump to its card.
+// Claude can hold several subscriptions; Codex is the one ChatGPT login the codex CLI has; local is Ollama.
+function ModelsOverview({ st }: { st: any }) {
+  const { data: subs } = useClaudeSubs()
+  const { data: local } = useLive<any>('/api/local', ['settings'])
+  const signedIn = (subs ?? []).filter(s => s.login?.loggedIn)
+  const claudeOk = subs ? signedIn.length > 0 : st.claude?.loggedIn
+  const rows: { id: string; brand: string; label: string; ok: boolean | undefined; value: string }[] = [
+    { id: 'models-claude', brand: 'claude-mark', label: 'Claude', ok: claudeOk,
+      value: subs ? `${signedIn.length} of ${subs.length} subscription${subs.length === 1 ? '' : 's'} signed in${signedIn.length ? ': ' + signedIn.map(s => s.label).join(', ') : ''}` : st.claude?.loggedIn ? `${st.claude.email} · ${st.claude.subscriptionType ?? ''}` : 'checking…' },
+    { id: 'models-codex', brand: 'openai', label: 'Codex / OpenAI', ok: local ? !!local.codex?.ok : undefined,
+      value: !local ? 'checking…' : local.codex?.ok ? `signed in${local.codex.default ? ` · default ${local.codex.default}` : ''}` : local.codex?.why ?? 'not connected' },
+    { id: 'models-local', brand: 'ollama', label: 'Local · Ollama', ok: local ? local.running && local.models?.length > 0 : undefined,
+      value: !local ? 'checking…' : !local.running ? 'Ollama isn’t running' : `${local.models.length} model${local.models.length === 1 ? '' : 's'}${local.models.length ? ': ' + local.models.map((m: any) => m.name).join(', ') : ''}` },
+  ]
+  const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  return (
+    <section className="card">
+      <h3>Connected models</h3>
+      <div className="muted small">Auto uses everything connected here and moves a chat to the next one (same conversation, same context) when one hits a limit or is signed out.</div>
+      {rows.map(r => (
+        <div key={r.id} className="line">
+          <span className={`dot ${r.ok ? 'ok' : r.ok === false ? 'bad' : 'pending'}`} />
+          <span className="mcp-brand"><Brand id={r.brand} size={15} /></span>
+          <span className="line-label">{r.label}</span>
+          <span className="grow ellipsis" title={r.value}>{r.value}</span>
+          <button className="small" onClick={() => go(r.id)}>{r.ok ? 'Manage' : 'Connect'}</button>
+        </div>
+      ))}
+    </section>
+  )
+}
+
+// Codex runs on the ChatGPT login the codex CLI holds; signing in happens in a terminal (codex login).
+function CodexCard({ onTerminal }: { onTerminal: (cmd: string, title: string) => void }) {
+  const { data } = useLive<any>('/api/local', ['settings'])
+  const c = data?.codex
+  return (
+    <section className="card" id="models-codex">
+      <h3>Codex · OpenAI</h3>
+      <div className="muted small">Your ChatGPT plan, through the Codex CLI. A peer to Claude: it shares the conversation, auto-m8 tools, MCP servers, instructions, memory and skills, and either can hand a job to the other with <code>delegate</code>.</div>
+      <div className="line">
+        <span className={`dot ${c?.ok ? 'ok' : c ? 'bad' : 'pending'}`} />
+        <span className="grow ellipsis">{!c ? 'checking…' : c.ok ? `Signed in${c.default ? ` · default ${c.default}` : ''}${c.models?.length ? ` · ${c.models.length} models in the model menu` : ''}` : c.why}</span>
+        <button className="small" onClick={() => onTerminal('codex login', 'Sign in to Codex')}>{c?.ok ? 'Switch account' : 'Sign in'}</button>
+      </div>
     </section>
   )
 }

@@ -17,8 +17,8 @@ export function ClaudeBillingCard() {
   const save = async () => { setErr(''); const r: any = await post('/api/claude-billing/key', { key }); if (r?.error) setErr(r.error); else { setKey(''); reload() } }
   return (
     <section className="card">
-      <h3>Claude billing</h3>
-      <div className="muted small">Uses your Claude Code login by default. Add an API key to bill usage to the API instead.</div>
+      <h3>Claude API key <span className="muted small">optional</span></h3>
+      <div className="muted small">Chats use the subscriptions above by default. Add an Anthropic API key to bill usage to the API instead.</div>
       {data.apiKey
         ? <div className="row-flex small" style={{ marginTop: 6 }}><span className="grow">Anthropic API key in the keychain</span><button className="link" onClick={async () => { await api.send('DELETE', '/api/claude-billing/key'); reload() }}>remove</button></div>
         : <div className="row-flex" style={{ marginTop: 6 }}>
@@ -59,7 +59,7 @@ export function ClaudeSubsCard({ Login }: { Login: (p: { login?: any }) => any }
   const put = async (id: string, p: any) => { await api.send('PUT', `/api/claude-subs/${encodeURIComponent(id)}`, p); reload() }
   const add = async () => { if (!name.trim()) return; await post('/api/claude-subs', { label: name.trim() }); setName(''); reload() }
   return (
-    <section className="card">
+    <section className="card" id="models-claude">
       <h3>Claude subscriptions</h3>
       <div className="muted small">Every Claude plan this profile can use. Auto starts new chats on the first one with room, keeps a chat where it is while that plan is on pace, and moves it (same conversation, same context) when it runs ahead of its weekly budget or hits a limit. Pin one to use only it while it can work.</div>
       {data.map((s, i) => (

@@ -9,7 +9,8 @@ import { serverLabel, type Blocker, type BlockerKind } from './blockers.ts'
 
 type Props = { blocker: Blocker; convId?: string | null; resend?: string; compact?: boolean }
 
-const openSettings = () => { location.hash = '#settings/connections'; dispatchEvent(new CustomEvent('perch:settings', { detail: 'connections' })) }
+const settingsTab = (kind?: string) => /^(claude|codex)/.test(kind ?? '') ? 'models' : 'context'
+const openSettings = (kind?: string) => { const t = settingsTab(kind); location.hash = `#settings/${t}`; dispatchEvent(new CustomEvent('perch:settings', { detail: t })) }
 
 // A command that needs your keyboard or browser (codex login, gh auth login): a terminal docked under
 // this chat, already running. Without a chat yet, a terminal view.
@@ -56,7 +57,7 @@ function startFix(b: Blocker, convId?: string | null) {
   if (b.kind === 'claude-missing') return runInTerminal('curl -fsSL https://claude.ai/install.sh | bash', 'Install Claude Code', convId)
   if (b.kind === 'mcp-auth') return post('/api/mcp/login', { server: b.server })
   if (b.kind === 'mcp-down') return reconnectMcp(b)
-  openSettings()
+  openSettings(b.kind)
 }
 
 // A disconnected MCP server: a claude.ai connector reconnects on claude.ai; a remote server whose
@@ -168,7 +169,7 @@ export function BlockerCard({ blocker, convId, resend, compact }: Props) {
   return (
     <div className={`blocker-card${compact ? ' compact' : ''}`} role="alert">
       <div className="blocker-head"><b>{blocker.title}</b>{!compact && <span className="muted small"> {blocker.detail}</span>}</div>
-      <div className="blocker-actions">{primary}<button className="link small" onClick={openSettings}>Connection settings</button></div>
+      <div className="blocker-actions">{primary}<button className="link small" onClick={() => openSettings(blocker.kind)}>{settingsTab(blocker.kind) === 'models' ? 'Model settings' : 'Connection settings'}</button></div>
       {body}
     </div>
   )
