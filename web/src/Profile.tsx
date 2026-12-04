@@ -59,7 +59,7 @@ export function ProfilesCard({ onTerminal }: { onTerminal: (cmd: string, title: 
             <button onClick={() => { post('/api/claude/login'); toast('Finish signing in to Claude in your browser', { kind: 'info' }) }}>{st.claude ? 'Switch account' : 'Log in'}</button></div>
           <div className="row-flex small"><b>GitHub</b><span className={st.github ? 'ok-text' : 'bad'}>{st.github ?? 'not logged in'}</span><span className="grow" />
             <button onClick={() => onTerminal('gh auth login', `GitHub login (${cur.label})`)}>{st.github ? 'Switch account' : 'Log in'}</button></div>
-          <div className="muted small">PostHog: set this profile’s key under Connections above.</div>
+          <div className="muted small">PostHog and models: Settings → Connections.</div>
         </div>
       )}
     </section>

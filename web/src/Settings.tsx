@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ago, api, post, sendChat, shell, useLive } from './api'
 import { Brand, brandFor } from './Brand'
 import { ProfilesCard } from './Profile'
-import { ClaudeBillingCard, ClaudeSubsCard, useClaudeSubs } from './ClaudeAccounts'
+import { subChips, useBilling, useClaudeSubs } from './ClaudeAccounts'
 import { PrSpendCard, SpendCard } from './Spend'
 import { useBrowser } from './BrowserView'
 import { Kits } from './Kits'
@@ -65,9 +65,9 @@ function AgentBrowser({ settings, save }: { settings: any; save: (p: any) => any
 }
 
 // Settings is split into tabs, listed in a side panel. The tab rides in the hash (#settings/spend), so links can open one.
-const TABS: [string, string, string][] = [['general', 'General', 'Your name, autonomy, decisions, look, window and phone'], ['layout', 'Layout & UI', 'Preview, try and favourite layouts, or make your own'], ['models', 'Models', 'Claude subscriptions, Codex / OpenAI, local models and routing'], ['context', 'Context', 'What agents can read and reach: GitHub, PostHog, notes, MCP servers, transcripts'], ['chats', 'Chats & browser', 'Defaults for new chats and the agent browser'], ['accounts', 'Profiles', 'Separate auto-m8 profiles, each with its own data and logins'], ['spend', 'Spend', 'AI spend, per PR, and subscription usage'], ['health', 'Health', 'Availability, search learning, missing capabilities']]
-// Old links (#settings/connections, blocker cards) land on the tab that holds those things now.
-const ALIAS: Record<string, string> = { connections: 'context' }
+const TABS: [string, string, string][] = [['general', 'General', 'You, your profile, autonomy, decisions and organising'], ['appearance', 'Appearance', 'Theme, layouts and the window'], ['connections', 'Connections', 'Models (Claude, Codex, local) and what agents can reach: GitHub, PostHog, MCP servers, phone'], ['chats', 'Chats & browser', 'Defaults for new chats and the agent browser'], ['spend', 'Spend', 'AI spend, per PR, and subscription usage'], ['health', 'Health', 'Availability, search learning, missing capabilities']]
+// Old links and saved tabs land on the tab that holds those things now.
+const ALIAS: Record<string, string> = { models: 'connections', context: 'connections', accounts: 'general', layout: 'appearance' }
 const tabFromHash = () => { const r = location.hash.split('/')[1]; const t = ALIAS[r] ?? r; return TABS.some(x => x[0] === t) ? t : null }
 
 type Mcp = { name: string; target: string; status: string; kind: string }
@@ -80,12 +80,6 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
   const pick = (k: string) => { setTab(k); localStorage.setItem('perch.settingsTab', k); history.replaceState(null, '', `#settings/${k}`) }
   useEffect(() => { const f = () => { const t = tabFromHash(); if (t) setTab(t) }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, [])
   if (!settings || !st) return <div className="pad muted">…</div>
-  const servers: Mcp[] = st.mcp?.servers ?? []
-  const groups = {
-    connected: servers.filter(s => s.status === 'connected'),
-    attention: servers.filter(s => s.status === 'failed'),
-    auth: servers.filter(s => s.status === 'needs-auth' || s.status === 'not-configured'),
-  }
 
   return (
     <div className="settings-layout">
@@ -95,13 +89,20 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
       </nav>
       <div className="page settings-page">
         <h2>{TABS.find(t => t[0] === tab)?.[1]}</h2>
-      {tab === 'layout' && <section className="card">
+      {tab === 'appearance' && <>
+      <section className="card">
+        <h3>Theme</h3>
+        <div className="seg">{(['system', 'light', 'dark'] as const).map(t => <button key={t} className={settings.ui.theme === t ? 'on' : ''} onClick={() => save({ ui: { theme: t } })}>{t}</button>)}</div>
+      </section>
+      <section className="card">
         <h3>Layouts</h3>
         <div className="muted small" style={{ marginBottom: 8 }}>How the window is arranged. Click a preview to try it: the bar at the top keeps or undoes it. Star the ones you like to switch between them from the keyboard.</div>
         <LayoutCards />
         <h3 style={{ marginTop: 18 }}>Make and manage</h3>
         <LayoutPicker />
-      </section>}
+      </section>
+      <WindowCard st={st} settings={settings} save={save} />
+      </>}
       {tab === 'general' && <>
       <section className="card">
         <h3>You and your agents</h3>
@@ -131,76 +132,11 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
         <label className="field">Model for briefs, Ask and skill search <input defaultValue={settings.ai.model} onBlur={e => save({ ai: { model: e.target.value } })} /> <span className="muted small">sonnet is quick and cheap; opus is more thorough</span></label>
         <Rules />
       </section>
-      <section className="card">
-        <h3>Appearance</h3>
-        <div className="field">Theme
-          <div className="seg">{(['system', 'light', 'dark'] as const).map(t => <button key={t} className={settings.ui.theme === t ? 'on' : ''} onClick={() => save({ ui: { theme: t } })}>{t}</button>)}</div>
-        </div>
-        <div className="field">Layout <button className="link small" onClick={() => pick('layout')}>Preview, try and favourite layouts →</button></div>
-      </section>
-      <section className="card">
-        <h3>Window</h3>
-        {shell.isElectron ? (
-          <>
-            <label className="field"><input type="checkbox" checked={settings.window.alwaysOnTop} onChange={e => { save({ window: { alwaysOnTop: e.target.checked } }); shell.pin?.(e.target.checked) }} /> Stay above other windows</label>
-            <label className="field"><input type="checkbox" checked={settings.window.autoMini !== false} onChange={e => save({ window: { autoMini: e.target.checked } })} /> Picture in picture when you click away <span className="muted small">shrinks to a small window that stays visible, and comes back when you return</span></label>
-            <label className="field"><input type="checkbox" checked={settings.window.autoTuck !== false} onChange={e => save({ window: { autoTuck: e.target.checked } })} /> Tuck into the edge when covered <span className="muted small">if other windows hide auto-m8 completely, it slides into a tab on the side of the screen that stays on top; click it to bring auto-m8 back</span></label>
-            <label className="field">Show / hide shortcut <input value={settings.window.hotkey} onChange={e => save({ window: { hotkey: e.target.value } })} /> <span className="muted small">applies on restart</span></label>
-            <label className="field">Collapse / expand shortcut <input value={settings.window.collapseHotkey ?? 'Control+Alt+M'} onChange={e => save({ window: { collapseHotkey: e.target.value } })} /> <span className="muted small">works from any app; applies on restart</span></label>
-            <div className="field">Size
-              {['bar', 'compact', 'side', 'full'].map(p => <button key={p} onClick={() => shell.preset?.(p)}>{p}</button>)}
-            </div>
-          </>
-        ) : (
-          <div className="muted small">You're in a browser tab. Run <code>npm run app</code> for the floating window.</div>
-        )}
-        <div className="field">Browser <a href={st.server.url} target="_blank" rel="noreferrer">{st.server.url}</a> <span className="muted small">the same app, in any browser</span></div>
-      </section>
-      {!shell.isElectron && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost' ? null : <PhoneAccess />}
+      <ProfilesCard onTerminal={onTerminal} />
       </>}
-      {tab === 'context' && <>
-      <section className="card">
-        <h3>Product & code</h3>
-        <div className="muted small">Where agents read your work from and act on it.</div>
-        <Line ok={st.gh?.ok} label="GitHub" value={st.gh?.ok ? st.gh.account : st.gh?.error ?? 'checking…'} hint="PRs, reviews and CI, through the gh CLI"
-          action={!st.gh?.ok && <button onClick={() => onTerminal('gh auth login', 'gh login')}>Log in</button>} />
-        <PosthogKey status={st.posthog} settings={settings} save={save} />
-        <Line ok={st.posthog?.ok} label="PostHog tasks" value={st.posthog?.ok ? `${st.posthog.tasks} tasks (Slack, desktop, scouts, ReviewHog)` : st.posthog?.error ?? '—'}
-          hint={st.posthog?.lastSync ? (a => a === 'now' ? 'synced just now' : `synced ${a} ago`)(ago(st.posthog.lastSync)) : ''} />
-      </section>
-      <section className="card">
-        <h3>Notes & writing</h3>
-        <Line ok={st.appleNotes?.access === 'granted'} label="Apple Notes"
-          value={st.appleNotes?.access === 'granted' ? `${st.appleNotes.count} notes, searchable` : st.appleNotes?.access === 'missing' ? 'Notes isn’t set up on this Mac' : 'Needs Full Disk Access to read your notes (read-only)'}
-          action={st.appleNotes?.access === 'needs-access' && <button onClick={() => post('/api/applenotes/grant')} title="Opens Privacy → Full Disk Access. Add node (/opt/homebrew/Cellar/node/…/bin/node), then restart auto-m8.">Grant access</button>} />
-        <PangramKey />
-      </section>
-      <section className="card">
-        <div className="card-head">
-          <h3>MCP servers</h3>
-          <span className="muted small">{st.mcp ? `checked ${ago(st.mcp.checkedAt)} ago` : st.mcpChecking ? 'checking…' : ''}</span>
-          <button disabled={refreshing || st.mcpChecking} onClick={async () => { setRefreshing(true); await post('/api/status/refresh'); setRefreshing(false); reload() }}>
-            {refreshing || st.mcpChecking ? 'Checking… (~20s)' : 'Re-check'}
-          </button>
-        </div>
-        <div className="muted small">Every chat here gets all of these, the same as Claude Code in your terminal. claude.ai connectors are managed on claude.ai; local and plugin servers authenticate through Claude Code's <code>/mcp</code>.</div>
-        {groups.attention.length > 0 && <McpGroup title="Failing" items={groups.attention} onTerminal={onTerminal} />}
-        <McpGroup title="Connected" items={groups.connected} onTerminal={onTerminal} />
-        {groups.auth.length > 0 && (
-          <details>
-            <summary className="muted">{groups.auth.length} not connected</summary>
-            <McpGroup title="" items={groups.auth} onTerminal={onTerminal} />
-          </details>
-        )}
-      </section>
-      <section className="card">
-        <div className="card-head"><h3>Conversation history</h3><button onClick={() => post('/api/reindex')}>Reindex</button></div>
-        {settings.sources.map((s: any) => (
-          <Line key={s.id} ok={!st.index[s.id]?.error && st.index[s.id]?.files > 0} label={s.label}
-            value={st.index[s.id] ? `${st.index[s.id].files} transcripts` : '—'} hint={s.dir.replace(/^\/Users\/[^/]+/, '~')} />
-        ))}
-        <div className="muted small">Claude Code deletes transcripts after <code>cleanupPeriodDays</code> (30 by default). Raise it in <code>~/.claude/settings.json</code> so old conversations stay searchable here.</div>
-      </section>
+      {tab === 'connections' && <>
+      <ModelsList st={st} settings={settings} save={save} onTerminal={onTerminal} />
+      <ContextList st={st} settings={settings} save={save} onTerminal={onTerminal} refreshing={refreshing} recheck={async () => { setRefreshing(true); await post('/api/status/refresh'); setRefreshing(false); reload() }} />
       </>}
       {tab === 'chats' && <>
       <section className="card">
@@ -219,15 +155,6 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
       </section>
       <AgentBrowser settings={settings} save={save} />
       </>}
-      {tab === 'accounts' && <ProfilesCard onTerminal={onTerminal} />}
-      {tab === 'models' && <>
-      <ModelsOverview st={st} />
-      <ClaudeSubsCard Login={ClaudeLogin} />
-      <CodexCard onTerminal={onTerminal} />
-      <LocalModels settings={settings} save={save} />
-      <Routing />
-      <ClaudeBillingCard />
-      </>}
       {tab === 'spend' && <>
       <SpendCard />
       <PrSpendCard />
@@ -243,8 +170,32 @@ export function Settings({ settings, onTerminal }: { settings: any; onTerminal: 
   )
 }
 
+// The floating window's behaviour (Electron only) and the same app's browser address.
+function WindowCard({ st, settings, save }: { st: any; settings: any; save: (p: any) => any }) {
+  return (
+      <section className="card">
+        <h3>Window</h3>
+        {shell.isElectron ? (
+          <>
+            <label className="field"><input type="checkbox" checked={settings.window.alwaysOnTop} onChange={e => { save({ window: { alwaysOnTop: e.target.checked } }); shell.pin?.(e.target.checked) }} /> Stay above other windows</label>
+            <label className="field"><input type="checkbox" checked={settings.window.autoMini !== false} onChange={e => save({ window: { autoMini: e.target.checked } })} /> Picture in picture when you click away <span className="muted small">shrinks to a small window that stays visible, and comes back when you return</span></label>
+            <label className="field"><input type="checkbox" checked={settings.window.autoTuck !== false} onChange={e => save({ window: { autoTuck: e.target.checked } })} /> Tuck into the edge when covered <span className="muted small">if other windows hide auto-m8 completely, it slides into a tab on the side of the screen that stays on top; click it to bring auto-m8 back</span></label>
+            <label className="field">Show / hide shortcut <input value={settings.window.hotkey} onChange={e => save({ window: { hotkey: e.target.value } })} /> <span className="muted small">applies on restart</span></label>
+            <label className="field">Collapse / expand shortcut <input value={settings.window.collapseHotkey ?? 'Control+Alt+M'} onChange={e => save({ window: { collapseHotkey: e.target.value } })} /> <span className="muted small">works from any app; applies on restart</span></label>
+            <div className="field">Size
+              {['bar', 'compact', 'side', 'full'].map(p => <button key={p} onClick={() => shell.preset?.(p)}>{p}</button>)}
+            </div>
+          </>
+        ) : (
+          <div className="muted small">You're in a browser tab. Run <code>npm run app</code> for the floating window.</div>
+        )}
+        <div className="field">Browser <a href={st.server.url} target="_blank" rel="noreferrer">{st.server.url}</a> <span className="muted small">the same app, in any browser</span></div>
+      </section>
+  )
+}
+
 // Phone access: a listener on the wifi address, and devices you pair by scanning a QR code.
-function PhoneAccess() {
+function PhoneAccess({ bare }: { bare?: boolean } = {}) {
   const { data, reload } = useLive<{ enabled: boolean; hosts: string[]; devices: { id: string; name: string; created_at: number; last_seen: number; last_ip: string }[]; listening: string[] }>('/api/remote', ['settings', 'status'])
   const [pair, setPair] = useState<{ url: string; qr: string } | null>(null)
   const { data: mob, reload: reloadMob } = useLive<any>('/api/mobile', ['settings', 'status'])
@@ -256,9 +207,9 @@ function PhoneAccess() {
   const setMobile = async (patch: any) => { await api.send('PUT', '/api/settings', { mobile: { ...mob?.settings, ...patch } }); reloadMob() }
   const toggle = async (on: boolean) => { await api.send('PUT', '/api/settings', { remote: { enabled: on } }); setPair(null); setTimeout(reload, 300) }
   return (
-    <section className="card">
+    <section className={bare ? '' : 'card'}>
       <div className="card-head">
-        <h3>Phone access</h3>
+        {!bare && <h3>Phone access</h3>}
         <label className="toggle"><input type="checkbox" checked={anywhere} disabled={tsBusy} onChange={e => setAnywhere(e.target.checked)} /> anywhere (Tailscale)</label>
         <label className="toggle"><input type="checkbox" checked={data.enabled} onChange={e => toggle(e.target.checked)} /> on this wifi</label>
       </div>
@@ -588,160 +539,211 @@ function McpGroup({ title, items, onTerminal }: { title: string; items: Mcp[]; o
   )
 }
 
-function PosthogKey({ status, settings, save }: { status: any; settings: any; save: (p: any) => any }) {
-  const [key, setKey] = useState('')
-  const [msg, setMsg] = useState('')
+// One row per connection: a status dot, what it is, a one-line summary, and an inline action.
+// Click the row to manage it; the details open under it, so a whole list fits on one screen.
+function ConnRow({ ok, brand, label, value, badges, action, children, open: start }: { ok?: boolean; brand?: string; label: string; value?: React.ReactNode; badges?: React.ReactNode; action?: React.ReactNode; children?: React.ReactNode; open?: boolean }) {
+  const [open, setOpen] = useState(!!start)
   return (
-    <div className="line wrap">
-      <span className={`dot ${status?.ok ? 'ok' : status?.hasKey ? 'bad' : 'pending'}`} />
-      <span className="line-label">PostHog</span>
-      <span className="grow ellipsis">{status?.ok ? status.user?.email : status?.hasKey ? status.error : 'Personal API key needed for tasks, skills and scouts'}</span>
-      <input type="password" placeholder={status?.hasKey ? 'replace key…' : 'phx_…'} value={key} onChange={e => setKey(e.target.value)} />
-      <button disabled={!key} onClick={async () => { const r = await post('/api/posthog/key', { key }); setKey(''); setMsg(r.ok ? 'Saved to keychain' : r.error) }}>Save</button>
-      {status?.hasKey && <button className="link small" onClick={() => post('/api/posthog/key', { key: '' })}>remove</button>}
-      {msg && <span className="muted small">{msg}</span>}
-      <div className="row-flex small full">
-        <select value={settings.posthog.host} onChange={e => save({ posthog: { ...settings.posthog, host: e.target.value, projectId: null } })}>
-          {[...new Set(["https://us.posthog.com", "https://eu.posthog.com", settings.posthog.host])].map(h => <option key={h} value={h}>{h.replace("https://", "")}</option>)}
-        </select>
-        <span className="muted">project</span>
-        <input size={6} defaultValue={settings.posthog.projectId || ""} placeholder="from key" onBlur={e => { const n = Number(e.target.value) || null; if (n !== (settings.posthog.projectId || null)) save({ posthog: { ...settings.posthog, projectId: n } }) }} />
+    <div className={`conn-row${open ? ' open' : ''}`}>
+      <div className={`line conn-head${children ? ' click' : ''}`} onClick={children ? () => setOpen(!open) : undefined}
+        {...(children ? { role: 'button', tabIndex: 0, 'aria-expanded': open, 'aria-label': label, onKeyDown: (e: React.KeyboardEvent) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); setOpen(!open) } } } : {})}>
+        <span className={`dot ${ok ? 'ok' : ok === false ? 'bad' : 'pending'}`} />
+        <span className="mcp-brand">{brand && <Brand id={brand} size={15} />}</span>
+        <span className="line-label">{label}</span>
+        <span className="grow ellipsis muted small" title={typeof value === 'string' ? value : undefined}>{value}</span>
+        {badges}
+        {action && <span className="row-flex" style={{ gap: 6 }} onClick={e => e.stopPropagation()}>{action}</span>}
+        <span className="conn-caret muted">{children ? (open ? '▾' : '▸') : ''}</span>
       </div>
-      <div className="muted small full">Create one at <a href={`${settings.posthog.host}/settings/user-api-keys`} target="_blank" rel="noreferrer">PostHog → Personal API keys</a> with read access to tasks, users and LLM skills (and scouts to run them). Stored in the macOS keychain, never in a file.</div>
+      {open && children && <div className="conn-body">{children}</div>}
     </div>
   )
 }
 
-// Pangram: the AI-text check in the writing editor. Opt-in, your own key, kept in the keychain.
-function PangramKey() {
-  const { data, reload } = useLive<{ configured: boolean; balance: number | null }>('/api/writing/pangram')
-  const [key, setKey] = useState('')
-  const [msg, setMsg] = useState('')
-  return (
-    <div className="line wrap">
-      <span className={`dot ${data?.configured ? 'ok' : 'pending'}`} />
-      <span className="line-label">Pangram</span>
-      <span className="grow ellipsis">{data?.configured ? 'Key saved' + (data.balance != null ? ' · $' + data.balance.toFixed(2) + ' credit (about ' + Math.floor(data.balance / 0.05 * 100).toLocaleString() + ' words)' : '') : 'Optional: an API key turns on the AI-text check in the writing editor'}</span>
-      <input type="password" placeholder={data?.configured ? 'replace key…' : 'Pangram API key'} value={key} onChange={e => setKey(e.target.value)} />
-      <button disabled={!key} onClick={async () => { setMsg('Checking…'); const r = await post('/api/writing/pangram', { key }); setKey(''); setMsg(r.error ?? r.note ?? 'Saved'); reload() }}>Save</button>
-      {data?.configured && <button className="link small" onClick={async () => { await post('/api/writing/pangram', { clear: true }); setMsg(''); reload() }}>remove</button>}
-      {msg && <span className="muted small">{msg}</span>}
-      <div className="muted small full">Get one at <a href="https://www.pangram.com" target="_blank" rel="noreferrer">pangram.com</a> Checks use prepaid credits ($0.05 per 100 words); a free account starts with none. Text is sent to Pangram only when you press Check on a doc. Stored in the macOS keychain, never in a file.</div>
-    </div>
-  )
-}
-
-// Ollama: which local models you have, whether they fit this Mac, and what runs on them.
 const gb = (n: number) => `${(n / 1e9).toFixed(n < 10e9 ? 1 : 0)} GB`
-function LocalModels({ settings, save }: { settings: any; save: (p: any) => any }) {
-  const { data, reload } = useLive<any>('/api/local', ['settings'])
-  const pulling = (data?.pulling ?? []).length > 0
-  useEffect(() => { if (!pulling) return; const t = setInterval(reload, 2000); return () => clearInterval(t) }, [pulling]) // eslint-disable-line
-  if (!data) return null
+const tierName = (t: string) => ({ fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' } as any)[t] ?? t
+
+// Every model auto-m8 can run on, in one list: each Claude subscription, Codex (the ChatGPT login the
+// codex CLI holds), local Ollama, and an Anthropic API key if set. "+ Add" connects any of them.
+function ModelsList({ st, settings, save, onTerminal }: { st: any; settings: any; save: (p: any) => any; onTerminal: (cmd: string, title: string) => void }) {
+  const { data: subs, reload } = useClaudeSubs()
+  const { data: local, reload: reloadLocal } = useLive<any>('/api/local', ['settings'])
+  const { data: billing, reload: reloadBilling } = useBilling()
+  const { data: routing } = useLive<{ caps: { tier: string; until: number }[]; fallback: string | null }>('/api/routing', ['chats'])
+  const [adding, setAdding] = useState<null | 'menu' | 'claude' | 'local' | 'apikey'>(null)
+  const [name, setName] = useState('')
+  const [key, setKey] = useState('')
+  const [err, setErr] = useState('')
+  const pulling = (local?.pulling ?? []).length > 0
+  useEffect(() => { if (!pulling) return; const t = setInterval(reloadLocal, 2000); return () => clearInterval(t) }, [pulling]) // eslint-disable-line
+  const put = async (id: string, p: any) => { await api.send('PUT', `/api/claude-subs/${encodeURIComponent(id)}`, p); reload() }
+  const addSub = async () => { if (!name.trim()) return; await post('/api/claude-subs', { label: name.trim() }); setName(''); setAdding(null); reload() }
+  const saveKey = async () => { setErr(''); const r: any = await post('/api/claude-billing/key', { key }); if (r?.error) setErr(r.error); else { setKey(''); setAdding(null); reloadBilling() } }
+  const c = local?.codex
   const L = settings.local
+  const codexSignIn = c && !c.loginCmd ? <a className="small" href="https://openai.com/codex/" target="_blank" rel="noreferrer">Install Codex ↗</a>
+    : <button className="small" disabled={!c} onClick={() => onTerminal(c.loginCmd, 'Sign in to Codex')}>{c?.ok ? 'Switch account' : 'Sign in'}</button>
+  const recommended = (local?.recommended ?? []).filter((r: any) => r.fits && !(local?.models ?? []).some((m: any) => m.name === r.name))
+  const getList = recommended.map((r: any) => {
+    const p = local.pulling.find((x: any) => x.name === r.name)
+    return (
+      <div key={r.name} className="row-flex small">
+        <b>{r.name}</b> <span className="muted">{gb(r.size)} · {r.why}</span><span className="grow" />
+        {p ? <span className={p.error ? 'bad' : 'muted'}>{p.error ?? (p.pct != null ? `${p.pct}%` : p.status)}</span>
+          : <button className="small" onClick={async () => { await post('/api/local/pull', { model: r.name }); reloadLocal() }} title={`Downloads ${gb(r.size)}`}>Get</button>}
+      </div>
+    )
+  })
   return (
-    <section className="card" id="models-local">
-      <h3>Local models · Ollama</h3>
-      {!data.running ? (
-        <div className="muted small">Ollama isn’t running. Start the Ollama app (it’s installed) and local models show up here.</div>
-      ) : (
-        <>
-          <div className="muted small">Ollama {data.version} · {Math.round(data.ram / 2 ** 30)} GB of memory. A chat can run on a local model (the model menu next to send); nothing leaves this Mac and it doesn’t use your Claude plan.</div>
-          {data.models.map((m: any) => (
+    <section className="card">
+      <div className="card-head"><h3 className="grow">Models</h3>
+        <button className="small" onClick={() => setAdding(adding ? null : 'menu')}>{adding ? 'Cancel' : '+ Add'}</button></div>
+      {adding && <div className="conn-add">
+        <div className="seg">
+          <button className={adding === 'claude' ? 'on' : ''} onClick={() => setAdding('claude')}>Claude subscription</button>
+          <button onClick={() => { setAdding(null); onTerminal(c?.loginCmd ?? 'codex login', 'Sign in to Codex') }} disabled={!!c && !c.loginCmd}>Codex · ChatGPT</button>
+          <button className={adding === 'local' ? 'on' : ''} onClick={() => setAdding('local')}>Local model</button>
+          <button className={adding === 'apikey' ? 'on' : ''} onClick={() => setAdding('apikey')}>Anthropic API key</button>
+        </div>
+        {adding === 'claude' && <div className="row-flex small">
+          <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Name, e.g. Max (personal)" onKeyDown={e => { if (e.key === 'Enter') addSub() }} />
+          <button className="small primary" disabled={!name.trim()} onClick={addSub}>Add and sign in</button>
+          <span className="muted">the Claude sign-in opens in your browser; pick the account and plan there</span>
+        </div>}
+        {adding === 'local' && (!local?.running ? <div className="muted small">Start the Ollama app first; local models then show up here.</div>
+          : getList.length ? getList : <div className="muted small">You already have every model that fits this Mac well.</div>)}
+        {adding === 'apikey' && <div className="row-flex small">
+          <input className="grow" autoFocus type="password" placeholder="sk-ant-api03-…" value={key} onChange={e => setKey(e.target.value)} onKeyDown={e => e.key === 'Enter' && key && saveKey()} />
+          <button className="small primary" disabled={!key} onClick={saveKey}>Save</button>
+          <span className="muted">bills Claude to the API instead of your subscriptions</span>
+          {err && <span className="bad">{err}</span>}
+        </div>}
+      </div>}
+      {(subs ?? []).map((s, i) => (
+        <ConnRow key={s.id} ok={s.login ? s.login.loggedIn && s.enabled : undefined} brand="claude-mark" label={s.label}
+          badges={<>{s.active && <span className="ex-badge yours">in use</span>}{s.pinned && <span className="ex-badge">pinned</span>}{!s.enabled && <span className="ex-badge">off</span>}</>}
+          value={!s.login ? 'checking…' : !s.login.loggedIn ? 'not signed in' : [s.login.plan, subChips(s)].filter(Boolean).join(' · ')}
+          action={s.login && !s.login.loggedIn && <button className="small primary" onClick={() => post(`/api/claude-subs/${s.id}/login`)}>Sign in</button>}>
+          <div className="muted small">{s.login?.loggedIn ? [s.login.email, s.login.org].filter(Boolean).join(' · ') : 'not signed in'}{s.main ? ' · this profile’s main login' : ''}</div>
+          <div className="row-flex small" style={{ gap: 6, marginTop: 4 }}>
+            <input defaultValue={s.label} size={16} title="Rename" onBlur={e => { if (e.target.value.trim() && e.target.value !== s.label) put(s.id, { label: e.target.value.trim() }) }} />
+            <button className="small" title={s.pinned ? 'Let Auto choose again' : 'Use only this one while it can work'} onClick={() => put(s.id, { pinned: !s.pinned })}>{s.pinned ? 'Unpin' : 'Pin'}</button>
+            <button className="small" disabled={i === 0} title="Prefer this one" onClick={() => put(s.id, { move: -1 })}>↑</button>
+            <button className="small" disabled={i === (subs?.length ?? 1) - 1} title="Prefer it less" onClick={() => put(s.id, { move: 1 })}>↓</button>
+            <button className="small" onClick={() => put(s.id, { enabled: !s.enabled })}>{s.enabled ? 'Turn off' : 'Turn on'}</button>
+            {s.login?.loggedIn && <button className="small" onClick={() => post(`/api/claude-subs/${s.id}/login`)}>Switch account</button>}
+            {!s.main && <button className="link small" onClick={async () => { if (confirm(`Remove ${s.label}? Its sign-in stays in ~/.claude-subs until you delete it.`)) { await api.send('DELETE', `/api/claude-subs/${s.id}`); reload() } }}>remove</button>}
+          </div>
+        </ConnRow>
+      ))}
+      <ClaudeLogin login={st?.claudeLogin} />
+      <ConnRow ok={c ? !!c.ok : undefined} brand="openai" label="Codex"
+        value={!c ? 'checking…' : c.ok ? `ChatGPT plan${c.default ? ` · ${c.default}` : ''}` : c.why}
+        action={!c?.ok && codexSignIn}>
+        <div className="muted small">A peer to Claude: same conversation, auto-m8 tools, MCP servers, instructions, memory and skills; either can hand a job to the other with <code>delegate</code>.{c?.models?.length ? ` ${c.models.length} models in the model menu.` : ''}</div>
+        <div className="row-flex small" style={{ marginTop: 4 }}>{codexSignIn}</div>
+      </ConnRow>
+      <ConnRow ok={local ? local.running && local.models.length > 0 : undefined} brand="ollama" label="Local · Ollama"
+        value={!local ? 'checking…' : !local.running ? 'Ollama isn’t running: start the Ollama app' : `${L.model ? `${L.model} · ` : ''}${local.models.length} installed · ${Math.round(local.ram / 2 ** 30)} GB memory`}>
+        {local?.running && <>
+          <div className="muted small">Runs on this Mac: nothing leaves it and it doesn’t use a subscription. The picked one takes over when every Claude model is capped.</div>
+          {local.models.map((m: any) => (
             <label key={m.name} className="local-model">
               <input type="radio" name="local-model" checked={L.model === m.name} onChange={() => save({ local: { model: m.name } })} />
               <b>{m.name}</b> <span className="muted small">{gb(m.size)}{m.params ? ` · ${m.params}` : ''}</span>
-              {!m.fits && <span className="bad small"> · too big for this Mac’s memory: it will be very slow, or crash</span>}
+              {!m.fits && <span className="bad small"> · too big for this Mac’s memory</span>}
             </label>
           ))}
-          <label className="field"><input type="checkbox" checked={L.background} disabled={!L.model} onChange={e => save({ local: { background: e.target.checked } })} />
-            Run background jobs on {L.model || 'the local model'} <span className="muted small">(briefs, sorting, duplicate checks, summaries: free and offline; the search agent and chats stay on Claude)</span></label>
-          {data.recommended.filter((r: any) => r.fits).length > 0 && (
-            <div className="local-get">
-              <div className="muted small">Models that fit this Mac well:</div>
-              {data.recommended.filter((r: any) => r.fits).map((r: any) => {
-                const p = data.pulling.find((x: any) => x.name === r.name)
-                return (
-                  <div key={r.name} className="row-flex small">
-                    <b>{r.name}</b> <span className="muted">{gb(r.size)} · {r.why}</span>
-                    <span className="grow" />
-                    {p ? <span className={p.error ? 'bad' : 'muted'}>{p.error ?? (p.pct != null ? `${p.pct}%` : p.status)}</span>
-                      : <button onClick={async () => { await post('/api/local/pull', { model: r.name }); reload() }} title={`Downloads ${gb(r.size)}`}>Get</button>}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </>
-      )}
+          <label className="field small"><input type="checkbox" checked={L.background} disabled={!L.model} onChange={e => save({ local: { background: e.target.checked } })} />
+            Run background jobs on it <span className="muted">(briefs, sorting, duplicate checks, summaries)</span></label>
+          {getList.length > 0 && <><div className="muted small">More that fit this Mac:</div>{getList}</>}
+        </>}
+      </ConnRow>
+      {billing?.apiKey && <ConnRow ok brand="claude-mark" label="Anthropic API key" value="Claude bills to the API instead of the subscriptions"
+        action={<button className="link small" onClick={async () => { await api.send('DELETE', '/api/claude-billing/key'); reloadBilling() }}>remove</button>} />}
+      <div className="muted small conn-foot" title="Chats default to Auto: Haiku for quick asks, Sonnet for everyday work, Opus for heavy thinking. A correction steps up a model. A chat moves to the next subscription or model (same conversation) when one hits a limit, and comes back after the reset. The model menu under the message box pins one per chat.">
+        {routing?.caps.length ? routing.caps.map(x => <div key={x.tier}>⏸ <b>{tierName(x.tier)}</b> capped until {new Date(x.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>) : null}
+        Auto picks the model per task and moves on at a limit, top of the list first{routing?.fallback ? <>; last resort <b>{routing.fallback}</b> on this Mac</> : ''}. Order and pins: open a Claude row.
+      </div>
     </section>
   )
 }
 
-// Every model provider at a glance: is it connected, how many accounts, and a jump to its card.
-// Claude can hold several subscriptions; Codex is the one ChatGPT login the codex CLI has; local is Ollama.
-function ModelsOverview({ st }: { st: any }) {
-  const { data: subs } = useClaudeSubs()
-  const { data: local } = useLive<any>('/api/local', ['settings'])
-  const signedIn = (subs ?? []).filter(s => s.login?.loggedIn)
-  const claudeOk = subs ? signedIn.length > 0 : st.claude?.loggedIn
-  const rows: { id: string; brand: string; label: string; ok: boolean | undefined; value: string }[] = [
-    { id: 'models-claude', brand: 'claude-mark', label: 'Claude', ok: claudeOk,
-      value: subs ? `${signedIn.length} of ${subs.length} subscription${subs.length === 1 ? '' : 's'} signed in${signedIn.length ? ': ' + signedIn.map(s => s.label).join(', ') : ''}` : st.claude?.loggedIn ? `${st.claude.email} · ${st.claude.subscriptionType ?? ''}` : 'checking…' },
-    { id: 'models-codex', brand: 'openai', label: 'Codex / OpenAI', ok: local ? !!local.codex?.ok : undefined,
-      value: !local ? 'checking…' : local.codex?.ok ? `signed in${local.codex.default ? ` · default ${local.codex.default}` : ''}` : local.codex?.why ?? 'not connected' },
-    { id: 'models-local', brand: 'ollama', label: 'Local · Ollama', ok: local ? local.running && local.models?.length > 0 : undefined,
-      value: !local ? 'checking…' : !local.running ? 'Ollama isn’t running' : `${local.models.length} model${local.models.length === 1 ? '' : 's'}${local.models.length ? ': ' + local.models.map((m: any) => m.name).join(', ') : ''}` },
-  ]
-  const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+// What agents can read and reach, in one list. MCP servers and transcript sources collapse into a row each.
+function ContextList({ st, settings, save, onTerminal, refreshing, recheck }: { st: any; settings: any; save: (p: any) => any; onTerminal: (cmd: string, title: string) => void; refreshing: boolean; recheck: () => void }) {
+  const servers: Mcp[] = st.mcp?.servers ?? []
+  const groups = { connected: servers.filter(s => s.status === 'connected'), attention: servers.filter(s => s.status === 'failed'), auth: servers.filter(s => s.status === 'needs-auth' || s.status === 'not-configured') }
+  const { data: pg, reload: reloadPg } = useLive<{ configured: boolean; balance: number | null }>('/api/writing/pangram')
+  const transcripts = settings.sources.reduce((n: number, s: any) => n + (st.index[s.id]?.files ?? 0), 0)
+  const phone = usePhoneSummary()
   return (
     <section className="card">
-      <h3>Connected models</h3>
-      <div className="muted small">Auto uses everything connected here and moves a chat to the next one (same conversation, same context) when one hits a limit or is signed out.</div>
-      {rows.map(r => (
-        <div key={r.id} className="line">
-          <span className={`dot ${r.ok ? 'ok' : r.ok === false ? 'bad' : 'pending'}`} />
-          <span className="mcp-brand"><Brand id={r.brand} size={15} /></span>
-          <span className="line-label">{r.label}</span>
-          <span className="grow ellipsis" title={r.value}>{r.value}</span>
-          <button className="small" onClick={() => go(r.id)}>{r.ok ? 'Manage' : 'Connect'}</button>
+      <h3>Context</h3>
+      <ConnRow ok={st.gh?.ok} brand="github" label="GitHub" value={st.gh?.ok ? `${st.gh.account} · PRs, reviews, CI via gh` : st.gh?.error ?? 'checking…'}
+        action={!st.gh?.ok && <button className="small" onClick={() => onTerminal('gh auth login', 'gh login')}>Log in</button>} />
+      <ConnRow ok={st.posthog?.ok ?? (st.posthog?.hasKey ? false : undefined)} brand="posthog" label="PostHog"
+        value={st.posthog?.ok ? `${st.posthog.user?.email ?? ''} · ${st.posthog.tasks} tasks${st.posthog.lastSync ? `, synced ${ago(st.posthog.lastSync) === 'now' ? 'just now' : ago(st.posthog.lastSync) + ' ago'}` : ''}` : st.posthog?.hasKey ? st.posthog.error : 'add a personal API key for tasks, skills and scouts'}
+        open={!st.posthog?.hasKey && false}>
+        <KeyForm placeholder={st.posthog?.hasKey ? 'replace key…' : 'phx_…'} has={!!st.posthog?.hasKey} onSave={k => post('/api/posthog/key', { key: k })} onRemove={() => post('/api/posthog/key', { key: '' })} />
+        <div className="row-flex small" style={{ marginTop: 4 }}>
+          <select value={settings.posthog.host} onChange={e => save({ posthog: { ...settings.posthog, host: e.target.value, projectId: null } })}>
+            {[...new Set(['https://us.posthog.com', 'https://eu.posthog.com', settings.posthog.host])].map(h => <option key={h} value={h}>{h.replace('https://', '')}</option>)}
+          </select>
+          <span className="muted">project</span>
+          <input size={6} defaultValue={settings.posthog.projectId || ''} placeholder="from key" onBlur={e => { const n = Number(e.target.value) || null; if (n !== (settings.posthog.projectId || null)) save({ posthog: { ...settings.posthog, projectId: n } }) }} />
         </div>
-      ))}
+        <div className="muted small">Create one at <a href={`${settings.posthog.host}/settings/user-api-keys`} target="_blank" rel="noreferrer">PostHog → Personal API keys</a> with read access to tasks, users and LLM skills (and scouts to run them). Kept in the macOS keychain.</div>
+      </ConnRow>
+      <ConnRow ok={st.appleNotes?.access === 'granted'} brand="notes" label="Apple Notes"
+        value={st.appleNotes?.access === 'granted' ? `${st.appleNotes.count} notes, searchable` : st.appleNotes?.access === 'missing' ? 'Notes isn’t set up on this Mac' : 'needs Full Disk Access (read-only)'}
+        action={st.appleNotes?.access === 'needs-access' && <button className="small" onClick={() => post('/api/applenotes/grant')} title="Opens Privacy → Full Disk Access. Add node, then restart auto-m8.">Grant access</button>} />
+      <ConnRow ok={pg?.configured || undefined} label="Pangram"
+        value={pg?.configured ? `AI-text check in the writing editor${pg.balance != null ? ` · $${pg.balance.toFixed(2)} credit` : ''}` : 'optional: AI-text check in the writing editor'}>
+        <KeyForm placeholder={pg?.configured ? 'replace key…' : 'Pangram API key'} has={!!pg?.configured} onSave={async k => { const r = await post<any>('/api/writing/pangram', { key: k }); reloadPg(); return r }} onRemove={async () => { await post('/api/writing/pangram', { clear: true }); reloadPg() }} />
+        <div className="muted small">Get one at <a href="https://www.pangram.com" target="_blank" rel="noreferrer">pangram.com</a>. Prepaid, $0.05 per 100 words. Text goes to Pangram only when you press Check on a doc.</div>
+      </ConnRow>
+      <ConnRow ok={st.mcp ? groups.attention.length === 0 : undefined} label="MCP servers"
+        value={st.mcp ? `${groups.connected.length} connected${groups.attention.length ? ` · ${groups.attention.length} failing` : ''}${groups.auth.length ? ` · ${groups.auth.length} not connected` : ''} · checked ${ago(st.mcp.checkedAt)} ago` : st.mcpChecking ? 'checking…' : '—'}
+        action={<button className="small" disabled={refreshing || st.mcpChecking} onClick={recheck}>{refreshing || st.mcpChecking ? 'Checking…' : 'Re-check'}</button>}>
+        <div className="muted small">Every chat gets all of these, like Claude Code in your terminal. claude.ai connectors are managed on claude.ai; local and plugin servers sign in through Claude Code's <code>/mcp</code>.</div>
+        {groups.attention.length > 0 && <McpGroup title="Failing" items={groups.attention} onTerminal={onTerminal} />}
+        <McpGroup title="Connected" items={groups.connected} onTerminal={onTerminal} />
+        {groups.auth.length > 0 && <details><summary className="muted small">{groups.auth.length} not connected</summary><McpGroup title="" items={groups.auth} onTerminal={onTerminal} /></details>}
+      </ConnRow>
+      <ConnRow ok={transcripts > 0} brand="claude-mark" label="Chat history" value={`${transcripts.toLocaleString()} transcripts from ${settings.sources.length} source${settings.sources.length === 1 ? '' : 's'}, searchable`}
+        action={<button className="small" onClick={() => post('/api/reindex')}>Reindex</button>}>
+        {settings.sources.map((s: any) => (
+          <Line key={s.id} ok={!st.index[s.id]?.error && st.index[s.id]?.files > 0} label={s.label} value={st.index[s.id] ? `${st.index[s.id].files} transcripts` : '—'} hint={s.dir.replace(/^\/Users\/[^/]+/, '~')} />
+        ))}
+        <div className="muted small">Claude Code deletes transcripts after <code>cleanupPeriodDays</code> (30 by default). Raise it in <code>~/.claude/settings.json</code> to keep old chats searchable.</div>
+      </ConnRow>
+      {phone.show && <ConnRow ok={phone.on ? true : undefined} brand="terminal" label="Phone" value={phone.summary}><PhoneAccess bare /></ConnRow>}
     </section>
   )
 }
 
-// Codex runs on the ChatGPT login the codex CLI holds; signing in happens in a terminal (codex login).
-function CodexCard({ onTerminal }: { onTerminal: (cmd: string, title: string) => void }) {
-  const { data } = useLive<any>('/api/local', ['settings'])
-  const c = data?.codex
-  return (
-    <section className="card" id="models-codex">
-      <h3>Codex · OpenAI</h3>
-      <div className="muted small">Your ChatGPT plan, through the Codex CLI. A peer to Claude: it shares the conversation, auto-m8 tools, MCP servers, instructions, memory and skills, and either can hand a job to the other with <code>delegate</code>.</div>
-      <div className="line">
-        <span className={`dot ${c?.ok ? 'ok' : c ? 'bad' : 'pending'}`} />
-        <span className="grow ellipsis">{!c ? 'checking…' : c.ok ? `Signed in${c.default ? ` · default ${c.default}` : ''}${c.models?.length ? ` · ${c.models.length} models in the model menu` : ''}` : c.why}</span>
-        {c && !c.loginCmd ? <a className="small" href="https://openai.com/codex/" target="_blank" rel="noreferrer">Install Codex ↗</a>
-          : <button className="small" disabled={!c} onClick={() => onTerminal(c.loginCmd, 'Sign in to Codex')}>{c?.ok ? 'Switch account' : 'Sign in'}</button>}
-      </div>
-    </section>
-  )
+function usePhoneSummary() {
+  const { data } = useLive<any>('/api/remote', ['settings', 'status'])
+  const { data: mob } = useLive<any>('/api/mobile', ['settings', 'status'])
+  const show = shell.isElectron || location.hostname === '127.0.0.1' || location.hostname === 'localhost'
+  const anywhere = !!mob?.settings?.tailscale
+  const n = data?.devices?.length ?? 0
+  const on = anywhere || !!data?.enabled
+  return { show, on, summary: !data ? 'checking…' : on ? `${anywhere ? 'anywhere via Tailscale' : 'on this wifi'} · ${n} paired` : 'off: pair a phone to use auto-m8 away from the Mac' }
 }
 
-// How Auto picks models, and any usage caps it's working around right now.
-function Routing() {
-  const { data } = useLive<{ caps: { tier: string; until: number }[]; fallback: string | null }>('/api/routing', ['chats'])
-  const name = (t: string) => ({ fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' } as any)[t] ?? t
+// A secret kept in the macOS keychain: paste to save or replace, or remove it.
+function KeyForm({ placeholder, has, onSave, onRemove }: { placeholder: string; has: boolean; onSave: (k: string) => Promise<any>; onRemove: () => any }) {
+  const [key, setKey] = useState('')
+  const [msg, setMsg] = useState('')
+  const save = async () => { setMsg('Checking…'); const r: any = await onSave(key); setKey(''); setMsg(r?.error ?? r?.note ?? 'Saved to keychain') }
   return (
-    <section className="card">
-      <h3>Model routing</h3>
-      <div className="muted small">Chats default to <b>Auto</b>: Haiku for quick asks, Sonnet for everyday work, Opus for heavy thinking (design, debugging, audits, big changes, images). A correction steps up a model. When a model hits its usage cap, the chat continues on the next one down and comes back after the reset. Only what you already pay for: your Claude plan and local models. The model menu under the message box pins one per chat.</div>
-      <div className="small" style={{ marginTop: 6 }}>
-        {data?.caps.length ? data.caps.map(c => <div key={c.tier}>⏸ <b>{name(c.tier)}</b> is at its usage cap until {new Date(c.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>) : <span className="ok-text">No usage caps right now.</span>}
-        <div className="muted">When every Claude model is capped: {data?.fallback ? <>continue on <b>{data.fallback}</b> on this Mac</> : 'nothing set (pick a local model below)'}.</div>
-      </div>
-    </section>
+    <div className="row-flex small">
+      <input type="password" className="grow" placeholder={placeholder} value={key} onChange={e => setKey(e.target.value)} onKeyDown={e => e.key === 'Enter' && key && save()} />
+      <button className="small" disabled={!key} onClick={save}>Save</button>
+      {has && <button className="link small" onClick={async () => { await onRemove(); setMsg('Removed') }}>remove</button>}
+      {msg && <span className="muted">{msg}</span>}
+    </div>
   )
 }
 
