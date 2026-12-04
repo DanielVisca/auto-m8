@@ -250,3 +250,10 @@ test('review runs are spread across the day: at most a quarter of the daily budg
   assert.deepEqual(claimNeeds('blocked-by-burst', new Set(), 24, now), [])
   assert.ok(claimNeeds('after-the-block', new Set(), 24, now + 7 * HOUR).length >= 1)
 })
+
+test('Codex sign-in failures are recognised so reviews fall back instead of failing for days', async () => {
+  const { isAuthError } = await import('./needs.ts')
+  assert.ok(isAuthError('Codex: Your access token could not be refreshed because your refresh token was revoked'))
+  assert.ok(isAuthError('Failed to authenticate: OAuth session expired and could not be refreshed'))
+  assert.ok(!isAuthError('Reviewer finished without recording an outcome'))
+})

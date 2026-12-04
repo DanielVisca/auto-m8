@@ -4,7 +4,7 @@ import { all, get, run } from './db.ts'
 import { settings } from './settings.ts'
 import { originPrompt } from './origin.ts'
 import { posthogFetch } from './indexer.ts'
-import { codexReady } from './codex.ts'
+import { codexReady, codexReadySync } from './codex.ts'
 import { captureLocalNeeds, syncScoutNeeds } from './needssources.ts'
 import { precheckPrNeeds } from './needsprcheck.ts'
 import { attentionContext, sweepAttention } from './needsattention.ts'
@@ -15,7 +15,12 @@ import { busyChatIds, claimNeeds, finishReview, HOUR, needsList, saveSync, syncV
 export const isQuotaError = (msg: string) => /spend cap|usage limit|rate.?limit|quota|hit your limit|credit balance|429/i.test(msg)
 // Offline/asleep Mac (dark wakes): DNS and routing failures also fail fast and must not burn runs.
 export const reviewEngine = (now = Date.now()) =>
-  settings.needs.engine.startsWith('codex') && Number(syncValue('reviewFallbackUntil') ?? 0) > now ? 'claude:opus' : settings.needs.engine
+  // Use Codex only when it is actually usable right now (signed in, not capped, not out of credit).
+  // On 2026-12-02 its refresh token was revoked and 180 reviews failed over 2 days because only
+  // spend-cap errors triggered the fallback.
+  settings.needs.engine.startsWith('codex') && (Number(syncValue('reviewFallbackUntil') ?? 0) > now || !codexReadySync()) ? 'claude:opus' : settings.needs.engine
+// Engine auth/sign-in failures: switch engine (Codex) or pause (Claude) instead of burning runs.
+export const isAuthError = (msg: string) => /refresh token|token (?:was )?revoked|could not be refreshed|OAuth session expired|not logged in|signed out|failed to authenticate|unauthori[sz]ed|401/i.test(msg)
 export const isNetworkError = (msg: string) => /ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|can't reach the API|routing discovery timed out|network (?:error|is unreachable)|fetch failed/i.test(msg)
 
 export function reviewPrompt(items: Need[], reviewer: string) {
@@ -46,12 +51,12 @@ function follow(id: string) {
     if (ev.type === 'result' || ev.type === 'perch_error') {
       const msg = String(ev.message ?? ev.result ?? '')
       const failed = ev.is_error || ev.type === 'perch_error'
-      if (failed && (isQuotaError(msg) || isNetworkError(msg))) {
+      if (failed && (isQuotaError(msg) || isNetworkError(msg) || isAuthError(msg))) {
         run('delete from needs_runs where id = ?', id)
         // A capped Codex switches reviews to Claude for 6h; only a capped fallback pauses.
         const onCodex = reviewEngine().startsWith('codex')
-        if (isQuotaError(msg) && onCodex) saveSync('reviewFallbackUntil', String(Date.now() + 6 * HOUR))
-        else saveSync('reviewPausedUntil', String(Date.now() + (isQuotaError(msg) ? HOUR : HOUR / 4)))
+        if ((isQuotaError(msg) || isAuthError(msg)) && onCodex) saveSync('reviewFallbackUntil', String(Date.now() + 6 * HOUR))
+        else saveSync('reviewPausedUntil', String(Date.now() + (isQuotaError(msg) || isAuthError(msg) ? HOUR : HOUR / 4)))
       }
       finishReview(id, ev.is_error || ev.type === 'perch_error' ? `Reviewer failed; retry scheduled. ${String(ev.message ?? ev.result ?? '').slice(0, 800)}` : 'Reviewer finished without recording an outcome for this item; retry scheduled.')
     }
