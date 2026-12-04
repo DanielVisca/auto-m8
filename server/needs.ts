@@ -82,7 +82,9 @@ export async function sweepNeeds() {
     captureLocalNeeds(busy, now)
     try { sweepAttention(now) } catch (e) { console.error('needs attention', e) }
     // Free: close finished-PR items before spending review runs on them.
+    const t0 = Date.now()
     await bounded(precheckPrNeeds(now), 5 * 60_000, 'pr precheck').catch(e => console.error('needs pr precheck', e))
+    if (Date.now() - t0 > 30_000) console.error('needs: pr precheck took', Math.round((Date.now() - t0) / 1000), 's')
     // Recovery survives server restarts. A timed-out reviewer cannot launch a second copy.
     for (const r of all<{ reviewer_id: string; lease_until: number }>('select distinct reviewer_id, lease_until from needs where lease_until is not null')) {
       follow(r.reviewer_id)
@@ -92,7 +94,9 @@ export async function sweepNeeds() {
       }
     }
     if (settings.autonomy.enabled && settings.ai.attention !== false && settings.needs.enabled) {
+      const t1 = Date.now()
       if (reviewEngine(now).startsWith('codex')) await bounded(codexReady(), 30_000, 'codex status').catch(e => console.error('needs codex status', e))
+      if (Date.now() - t1 > 10_000) console.error('needs: codex status took', Math.round((Date.now() - t1) / 1000), 's')
       // At most one reviewer, even if it already updated its rows but is still finishing.
       const reviewing = [...busy].some(id => !!get('select 1 from needs_runs where id = ?', id))
       if (!reviewing && Number(syncValue('reviewPausedUntil') ?? 0) <= now) {
@@ -115,6 +119,9 @@ export async function sweepNeeds() {
       try { return await posthogFetch(path, { signal: AbortSignal.timeout(90_000) }) }
       catch (e) { throw new Error(`${path}: ${String(e)}`) }
     }, now).catch(e => console.error('needs cloud sync', e))
-  } finally { if (sweeping === mine) sweeping = 0 }
+  } finally {
+    if (Date.now() - mine > 60_000) console.error('needs: sweep took', Math.round((Date.now() - mine) / 1000), 's')
+    if (sweeping === mine) sweeping = 0
+  }
   return needsList()
 }

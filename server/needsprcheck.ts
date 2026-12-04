@@ -63,7 +63,8 @@ export async function precheckPrNeeds(now = Date.now(), lookup = gh) {
   try {
     const items = all<Need>(`select * from needs where status in ('checking', 'agent') and lease_until is null order by checked_at is not null, checked_at limit 400`)
     const cache = new Map<string, PrState>()
-    let calls = 0
+    let calls = 0, ghMs = 0
+    const started = Date.now()
     for (const n of items) {
       const prs = prsDeciding(n)
       if (!prs || prs.length > 12) continue
@@ -71,13 +72,14 @@ export async function precheckPrNeeds(now = Date.now(), lookup = gh) {
         const k = `${p.repo}#${p.number}`
         if (cache.has(k) || calls >= 60) continue
         calls++
-        const s = await lookup(p)
+        const tc = Date.now(); const s = await lookup(p); ghMs += Date.now() - tc
         if (s) cache.set(k, s)
       }
       const askedAt = Number(get<{ at: number }>(`select max(at) at from needs_events where need_id = ? and actor = 'source'`, n.id)?.at ?? n.created_at)
       const ev = closingEvidence(prs, cache, askedAt)
       if (ev) { updateNeed(n.id, { status: 'resolved', evidence: ev }, 'pr-precheck', now); closed++ }
     }
+    if (Date.now() - started > 30_000) console.error(`needs pr precheck: ${items.length} items, ${calls} gh calls, ${Math.round(ghMs / 1000)}s in gh, ${Math.round((Date.now() - started) / 1000)}s total`)
   } finally { if (running === mine) running = 0 }
   return closed
 }
