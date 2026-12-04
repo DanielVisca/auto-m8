@@ -34,6 +34,8 @@ import { MARK, revive, reviveBackoff, watch } from './shepherdstore.ts'
 import { raise, resolveKey } from './decisionstore.ts'
 import { toItems, itemsOf } from './transcript.ts'
 import { ownerName } from './owner.ts'
+import { claimLease, leaseFile } from './shepherdleader.ts'
+import { PROFILE_ID } from './profile.ts'
 import { liveCheck, mergeInstruction, observabilityTools, shipProfile, type ShipProfile } from './shipprofile.ts'
 
 export { MARK } from './shepherdstore.ts'
@@ -136,10 +138,12 @@ export function detect(pr: Snapshot, w: Watch, stampWith: boolean | string | nul
 // A prerequisite is met once it passed its first production check ('verifying'); the two-hour
 // check still runs and can still flag a regression, but the PRs after it don't wait for it.
 // A hand-off counts too: it is live and nothing regressed; the unmet check belongs to its follow-up.
-// So does 'live': a no-signal answer means it is deployed and nothing regressed, only its usage data
-// hasn't filled. Without it a PR waiting a week for usage held every PR after it for that week.
+// 'live' (a no-signal answer: deployed, but the verify checks couldn't run or had no data) does NOT:
+// no signal is not a pass. On 2026-12-04 a prerequisite whose checks never ran because no connector
+// was available turned perch/plan green on #139312 with "passed their production checks". It stays
+// pending until a check actually runs and passes.
 export const NO_SIGNAL_MARK = 'live, no signal yet: '
-const MET = new Set(['verifying', 'verified', 'handed-off', 'live'])
+const MET = new Set(['verifying', 'verified', 'handed-off'])
 export const waitingOn = (plan: Plan | null, depStages: Record<string, string | null>) =>
   (plan?.after ?? []).filter(u => !MET.has(depStages[u] ?? ''))
 
@@ -412,7 +416,7 @@ async function planCheck(url: string, w: any, pr: Snapshot) {
   const reposts = w.plan_status === key ? (w.plan_reposts ?? 0) : 0
   if (planNeedsPost(w.plan_status, pr, state, reposts)) {
     const description = waiting.length
-      ? `Waiting for ${waiting.map(u => `#${u.split('/').pop()}`).join(', ')} to be live and checked in production`
+      ? `Waiting for ${waiting.map(u => `#${u.split('/').pop()}${stages[u] === 'live' ? ' (live, checks had no signal)' : ''}`).join(', ')} to be live and checked in production`
       : 'Prerequisites are live and passed their production checks'
     const repost = w.plan_status === key
     try {
@@ -738,11 +742,25 @@ export async function changedSnapshots(urls: string[], now = Date.now()): Promis
   return out
 }
 
+// Another profile's server on this Mac shepherds this GitHub account: stand by (shepherdleader.ts).
+let follower: string | null = null
+async function leading() {
+  let who: string
+  try { who = await login() } catch { return true } // not signed in: nothing here can post anyway
+  if (!who) return true
+  const { lead, holder } = claimLease(leaseFile(who), { pid: process.pid, profile: PROFILE_ID })
+  const note = lead ? null : `${holder?.profile ?? '?'}:${holder?.pid ?? '?'}`
+  if (note !== follower) console.log(note ? `shepherd: standing by, the ${holder?.profile} profile's server (pid ${holder?.pid}) shepherds ${who}'s PRs` : `shepherd: leading for ${who}`)
+  follower = note
+  return lead
+}
+
 export async function tickShepherd(isRunning: (id: string) => boolean) {
   if (running.has('tick') || isPaused()) return
   running.add('tick')
   try {
     if (ghOffline()) return // GitHub unreachable: gh.ts is backing off, the next tick after it retries
+    if (!(await leading())) return
     await enroll()
     revive()
     const rows = all<any>(`select * from shepherd_watch where enabled = 1 and paused_reason is null`)

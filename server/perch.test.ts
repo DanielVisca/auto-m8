@@ -529,8 +529,9 @@ test('shepherd reads what a production check concluded', () => {
 
 test('a prerequisite handed off to a follow-up no longer blocks the PRs after it', () => {
   assert.deepEqual(waitingOn(parsePlan('<!-- perch-plan\nmerge: auto\nafter: https://github.com/x/y/pull/1\n-->'), { 'https://github.com/x/y/pull/1': 'handed-off' }), [])
-  // Live with no usage data yet still lets the PRs after it merge.
-  assert.deepEqual(waitingOn(parsePlan('<!-- perch-plan\nmerge: auto\nafter: https://github.com/x/y/pull/1\n-->'), { 'https://github.com/x/y/pull/1': 'live' }), [])
+  // Live but its checks had no signal (connectors missing, no data): not a pass, so it still blocks
+  // (#139312 went green on such a prerequisite, 2026-12-04).
+  assert.deepEqual(waitingOn(parsePlan('<!-- perch-plan\nmerge: auto\nafter: https://github.com/x/y/pull/1\n-->'), { 'https://github.com/x/y/pull/1': 'live' }), ['https://github.com/x/y/pull/1'])
   assert.deepEqual(waitingOn(parsePlan('<!-- perch-plan\nmerge: auto\nafter: https://github.com/x/y/pull/1\n-->'), { 'https://github.com/x/y/pull/1': 'deploying' }), ['https://github.com/x/y/pull/1'])
 })
 
