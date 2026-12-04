@@ -115,32 +115,38 @@ export function prLine(s: PrState, extra = '') {
 // deploy: only on merged PRs, so the pill's dot can tell merged (purple) from live in production.
 export type PrBrief = { url: string; title: string; state: PrState['state']; repo: string; number: number; author: string | null; deploy?: Deploy['state'] }
 const briefs = new Map<string, { at: number; b: PrBrief }>()
+// Chat history can contain mistyped, deleted or inaccessible PR links. A missing preview is
+// expected, not a server failure; retry later in case the repo or access changes.
+const missingBriefs = new Map<string, number>()
+const MISSING_BRIEF_MS = 5 * 60_000
 const BRIEF_MS = 3600_000
 // Merged but not yet live: re-read sooner so the dot turns over within minutes of the deploy.
 const DEPLOYING_MS = 5 * 60_000
 const briefTtl = (b: PrBrief) => b.state === 'merged' && b.deploy !== 'deployed' ? DEPLOYING_MS : BRIEF_MS
-let queued: { pr: NonNullable<ReturnType<typeof parsePr>>; done: (b: PrBrief | Error) => void }[] = []
+let queued: { pr: NonNullable<ReturnType<typeof parsePr>>; done: (b: PrBrief | Error | null) => void }[] = []
 let flush: NodeJS.Timeout | null = null
-export const clearBriefs = () => briefs.clear()
+export const clearBriefs = () => { briefs.clear(); missingBriefs.clear() }
 
-export function prBrief(url: string, local?: (url: string) => { title: string; state: string; draft?: number | boolean } | undefined): Promise<PrBrief> {
+export function prBrief(url: string, local?: (url: string) => { title: string; state: string; draft?: number | boolean } | undefined): Promise<PrBrief | null> {
   const pr = parsePr(url)
   if (!pr) return Promise.reject(new Error(`Not a PR link: ${url}`))
   const hit = briefs.get(pr.url)
   if (hit && Date.now() - hit.at < briefTtl(hit.b)) return Promise.resolve(hit.b)
-  const fallback = (e: Error): PrBrief => {
+  const fallback = (e: Error | null): PrBrief | null => {
     if (hit) return hit.b
     const row = local?.(pr.url)
-    if (!row?.title) throw e
+    if (!row?.title) { if (e) throw e; return null }
     const st = String(row.state).toLowerCase()
     const state = st === 'merged' ? 'merged' : st === 'closed' ? 'closed' : row.draft ? 'draft' : 'open'
     return { url: pr.url, title: row.title, repo: `${pr.owner}/${pr.repo}`, number: pr.number, author: null, state,
       ...(state === 'merged' ? { deploy: deployFor(pr.url, null, []).state } : {}) }
   }
-  return new Promise<PrBrief | Error>(done => {
+  const missingAt = missingBriefs.get(pr.url)
+  if (missingAt !== undefined && Date.now() - missingAt < MISSING_BRIEF_MS) return Promise.resolve(fallback(null))
+  return new Promise<PrBrief | Error | null>(done => {
     queued.push({ pr, done })
     flush ??= setTimeout(() => { flush = null; const batch = queued; queued = []; void readBriefs(batch) }, 50)
-  }).then(b => b instanceof Error ? fallback(b) : b)
+  }).then(b => b === null || b instanceof Error ? fallback(b) : b)
 }
 
 async function readBriefs(batch: typeof queued) {
@@ -151,12 +157,18 @@ async function readBriefs(batch: typeof queued) {
   try { res = await prBatch(urls, fields, { size: 25, timeout: 30_000 }) } catch (e: any) { err = e }
   for (const { pr, done } of batch) {
     const p = res?.prs.get(pr.url)
-    if (!p) { done(err ?? res?.failed ?? new Error(`GitHub doesn't know ${pr.url}`)); continue }
+    if (!p) {
+      if (res?.missing.includes(pr.url)) { missingBriefs.set(pr.url, Date.now()); done(null) }
+      else done(err ?? res?.failed ?? new Error(`couldn't read ${pr.url}`))
+      continue
+    }
     const state = p.state === 'MERGED' ? 'merged' : p.state === 'CLOSED' ? 'closed' : p.isDraft ? 'draft' : 'open'
     const b: PrBrief = { url: pr.url, title: p.title, repo: `${pr.owner}/${pr.repo}`, number: pr.number, author: p.author?.login ?? null, state,
       ...(state === 'merged' ? { deploy: deployFor(pr.url, p.mergedAt ? Date.parse(p.mergedAt) : null, p.comments?.nodes ?? []).state } : {}) }
     briefs.set(pr.url, { at: Date.now(), b })
+    missingBriefs.delete(pr.url)
     done(b)
   }
   if (briefs.size > 2000) for (const [k, v] of briefs) if (Date.now() - v.at > briefTtl(v.b)) briefs.delete(k)
+  if (missingBriefs.size > 2000) for (const [k, at] of missingBriefs) if (Date.now() - at >= MISSING_BRIEF_MS || missingBriefs.size > 2000) missingBriefs.delete(k)
 }

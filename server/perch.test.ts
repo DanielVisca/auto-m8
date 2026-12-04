@@ -8,6 +8,77 @@ import { cronMatches, isDue, lastDue } from './routines.ts'
 import { parseMcpList } from './status.ts'
 import { applyLine, asksUser, emptyMeta, stallOf, toItems, userText } from './transcript.ts'
 
+test('PR briefs treat missing links as empty previews, cache misses briefly, and preserve real failures', async t => {
+  const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { prBrief, clearBriefs } = await import('./ghpr.ts')
+  const { noteGhOk, clearGhRateLimits } = await import('./gh.ts')
+  // A fixed historical clock also keeps these fake calls out of other tests' current GH budget.
+  const now = Date.UTC(2000, 0, 1)
+  let clock = now
+  t.mock.method(Date, 'now', () => clock)
+  const bin = mkdtempSync(join(tmpdir(), 'perch-brief-'))
+  const calls = join(bin, 'calls')
+  const oldPath = process.env.PATH, oldProbe = process.env.PERCH_NO_GH_PROBE
+  process.env.PATH = `${bin}:${oldPath}`
+  process.env.PERCH_NO_GH_PROBE = '1'
+  clearBriefs(); noteGhOk(); clearGhRateLimits()
+  t.after(() => {
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath
+    if (oldProbe === undefined) delete process.env.PERCH_NO_GH_PROBE; else process.env.PERCH_NO_GH_PROBE = oldProbe
+    clearBriefs(); noteGhOk(); clearGhRateLimits()
+    rmSync(bin, { recursive: true, force: true })
+  })
+  const reply = (body: object | null, error = '') => writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(calls)}, 'call\\n')
+${body ? `console.log(${JSON.stringify(JSON.stringify(body))})` : ''}
+${error ? `console.error(${JSON.stringify(error)}); process.exit(1)` : ''}
+`, { mode: 0o755 })
+  const count = () => readFileSync(calls, 'utf8').trim().split('\n').length
+  const goodUrl = 'https://github.com/example/app/pull/123'
+  const missingUrl = 'https://github.com/example/sdk/pull/123'
+  const hiddenUrl = 'https://github.com/example/hidden/pull/1'
+  const good = { title: 'A real PR', state: 'OPEN', isDraft: false, author: { login: 'author' } }
+
+  // gh exits nonzero for a missing alias while returning the other PRs successfully.
+  reply({ data: { p0: { pullRequest: good }, p1: { pullRequest: null }, p2: null }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a PullRequest with the number of 123.' }] }, 'gh: Could not resolve to a PullRequest with the number of 123.')
+  const [found, missing, duplicate, hidden] = await Promise.all([
+    prBrief(goodUrl), prBrief(missingUrl), prBrief(`${missingUrl}#discussion_r1`), prBrief(hiddenUrl),
+  ])
+  assert.equal(found?.title, good.title)
+  assert.equal(missing, null)
+  assert.equal(duplicate, null)
+  assert.equal(hidden, null)
+  assert.equal(count(), 1, 'missing links do not poison or split the shared batch')
+  assert.equal(await prBrief(missingUrl), null)
+  assert.equal(count(), 1, 'repeated renders reuse the negative cache')
+  const local = await prBrief(missingUrl, () => ({ title: 'Saved title', state: 'CLOSED' }))
+  assert.equal(local?.title, 'Saved title')
+  assert.equal(local?.state, 'closed', 'the local index still answers during a cached miss')
+
+  clock = now + 5 * 60_000 + 1000
+  reply({ data: { p0: { pullRequest: good } } })
+  assert.equal((await prBrief(missingUrl))?.title, good.title, 'expired misses retry so restored access can recover')
+  assert.equal(count(), 2)
+
+  clock = now + 3600_000 + 1000
+  reply({ data: { p0: { pullRequest: null } } })
+  assert.equal((await prBrief(goodUrl))?.title, good.title, 'a missing refresh retains the last known brief')
+  assert.equal((await prBrief(goodUrl))?.title, good.title)
+  assert.equal(count(), 3, 'stale fallback also respects the missing retry window')
+  clearBriefs()
+  assert.equal(await prBrief(goodUrl), null, 'clearing briefs clears both caches')
+  assert.equal(count(), 4)
+
+  clearBriefs()
+  reply(null, 'gh: HTTP 503: Service Unavailable')
+  await assert.rejects(prBrief(goodUrl), /HTTP 503/, 'a failed lookup is not a confirmed miss')
+  reply({ data: { p0: { pullRequest: good } } })
+  assert.equal((await prBrief(goodUrl))?.title, good.title)
+  assert.equal(count(), 6, 'transport failures are not negatively cached')
+})
+
 const line = (o: object) => JSON.stringify(o)
 const ts = (m: number) => `2026-11-04T10:${String(m).padStart(2, '0')}:00.000Z`
 
