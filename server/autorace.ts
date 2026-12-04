@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { all, db, get, run } from './db.ts'
 import { autonomyOn, settings } from './settings.ts'
 import { learningGates, type UsageSnapshot } from './learning-budget.ts'
+import { latest } from './claude-models.ts'
 
 db.exec(`create table if not exists race_candidates (
   id text primary key, conversation_id text not null, fingerprint text not null, prompt text not null,
@@ -13,7 +14,7 @@ db.exec(`create table if not exists race_candidates (
 create index if not exists race_candidates_created on race_candidates(created_at)`)
 
 export const autoConfig = () => ({ enabled: true, perDay: 24, maxConcurrent: 2, cooldownHours: 0.5,
-  models: ['claude-opus-5-5', 'codex:gpt-6-astra'], ...(settings as any).raceAuto })
+  models: [latest('opus'), 'codex:gpt-6-astra'], ...(settings as any).raceAuto })
 const HOUR = 3_600_000
 const noRace = /\b(?:don['’]?t|do not|no|without|skip|avoid)\s+(?:a\s+|the\s+|any\s+|model\s+|automatic\s+)*(?:races?|racing|multi[- ]model)\b|\bsingle (?:agent|model)\b|\b(?:do|handle) (?:it|this) yourself\b/i
 

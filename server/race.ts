@@ -30,6 +30,7 @@ import { hypotheses as shadowHypotheses, isLocalModel, summaries as shadowSummar
 import { autoConfig, autoInsights, candidate, deliverRaceResults, pendingCandidate, raceCapacityError, skipCandidate, startedCandidate, validateCandidate } from './autorace.ts'
 import { allCapped, isCapped, type Tier } from './router.ts'
 import { isUnderPressure } from './quiet.ts'
+import { latest } from './claude-models.ts'
 
 const exec = promisify(execFile)
 const git = (cwd: string, args: string[], timeout = 300_000) => exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, maxBuffer: 50e6, timeout }).then(r => r.stdout.trim())
@@ -51,7 +52,7 @@ db.exec(`create table if not exists race_reviews (
 const OUT_DIR = join(DATA_DIR, 'race')
 mkdirSync(OUT_DIR, { recursive: true })
 
-export const cfg = () => ({ models: ['claude-opus-5-5', 'claude-fable-5-2', 'codex:gpt-6-astra'], budgetUsd: 10, timeoutMin: 45, reviewTimeoutMin: 20, verifyTimeoutMin: 10, ...(settings as any).race })
+export const cfg = () => ({ models: [latest('opus'), latest('fable'), 'codex:gpt-6-astra'], budgetUsd: 10, timeoutMin: 45, reviewTimeoutMin: 20, verifyTimeoutMin: 10, ...(settings as any).race })
 export const isCodex = (m: string) => m.startsWith('codex:')
 export const pretty = (m: string) => {
   if (isCodex(m)) return m.slice(6).replace(/^gpt-/, 'GPT ').replace(/-(\w)/g, (_, c) => ` ${c.toUpperCase()}`)
@@ -202,7 +203,7 @@ export async function start(input: StartInput) {
       }
       const error = validateCandidate(input.autoCandidate, input.requester)
       if (error) return { error }
-      input = { ...input, models: autoConfig().models.filter((m: string) => isCodex(m) ? codexReadySync() : !allCapped() && !isCapped(m.match(/^claude-(\w+)-/)?.[1] as Tier)).slice(0, 2), mcp: false, base: 'HEAD' }
+      input = { ...input, models: autoConfig().models.filter((m: string) => isCodex(m) ? codexReadySync() : !allCapped() && !isCapped((m.match(/^claude-(\w+)-/)?.[1] ?? m) as Tier)).slice(0, 2), mcp: false, base: 'HEAD' }
       if (!input.verify?.trim()) return { error: 'Automatic races need a focused verify command after scoping.' }
     }
     const out = await startRun(input)

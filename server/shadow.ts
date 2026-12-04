@@ -36,6 +36,7 @@ import { isQuiet, isUnderPressure, quietState, startQuiet } from './quiet.ts'
 import { learningGate, type UsageSnapshot } from './learning-budget.ts'
 import { noteClaude } from './usage.ts'
 import { ourMcpTool } from '../shared/brand.ts'
+import { latest } from './claude-models.ts'
 
 const exec = promisify(execFile)
 const git = (cwd: string, args: string[], timeout = 300_000) => exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, maxBuffer: 50e6, timeout }).then(r => r.stdout.trim())
@@ -63,7 +64,7 @@ const OUT_DIR = join(DATA_DIR, 'shadow')
 mkdirSync(OUT_DIR, { recursive: true })
 
 // localModels: 'auto' = every installed Ollama model that fits in memory, a list, or [] for none.
-const cfg = () => ({ auto: true, mode: 'fork' as 'fork' | 'brief', perDay: 2, maxPrsPerChat: 3, budgetUsd: 15, timeoutMin: 40, localTimeoutMin: 60, quietMinutes: 20, models: ['claude-sonnet-5-5', 'claude-haiku-5-5'],
+const cfg = () => ({ auto: true, mode: 'fork' as 'fork' | 'brief', perDay: 2, maxPrsPerChat: 3, budgetUsd: 15, timeoutMin: 40, localTimeoutMin: 60, quietMinutes: 20, models: [latest('sonnet'), latest('haiku')],
   localModels: 'auto' as string[] | 'auto', ...(settings as any).shadow })
 // Local models (Ollama, through Claude Code) cost nothing, so any same outcome is a win on cost;
 // time says whether they're also the faster choice.
@@ -312,7 +313,7 @@ Reply with only JSON: {"outcome":"same"|"partial"|"different","score":0-100,"mis
 async function judge(task: string, originalDiff: string, replayDiff: string) {
   if (!replayDiff.trim()) return { outcome: 'different', score: 0, missing: ['no change made'], extra: [], why: 'The replay changed nothing.' }
   const prompt = `${JUDGE}\n\nTASK (first message):\n${task.slice(0, 3000)}\n\nORIGINAL:\n${originalDiff.slice(0, 60_000)}\n\nREPLAY:\n${replayDiff.slice(0, 60_000)}`
-  const r = await claude(['-p', prompt, '--output-format', 'json', '--model', 'claude-opus-5-5', '--no-session-persistence', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', ''], settings.chat.cwd, 10 * 60_000)
+  const r = await claude(['-p', prompt, '--output-format', 'json', '--model', latest('opus'), '--no-session-persistence', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', ''], settings.chat.cwd, 10 * 60_000)
   const j = String(r.result ?? '').match(/\{[\s\S]*\}/)?.[0]
   if (!j) throw new Error('judge gave no verdict')
   return { ...JSON.parse(j), judgeUsd: r.total_cost_usd ?? 0 }
@@ -393,7 +394,7 @@ async function execute(id: string, url: string, only?: string[]) {
   run('update shadow_runs set brief = ?, plain = ?, fork = ?, fork_tokens = ?, original = ? where id = ?', brief, plain, cp ? JSON.stringify({ lines: cp.lines, srcs: cp.srcs }) : null, atCut, JSON.stringify(orig), id)
   // Claude Code's own system prompt and tools take about 20k tokens before the task.
   const plainTokens = Math.ceil(plain.length / 3.5) + 20_000
-  const control = orig.model ?? 'claude-opus-5-5'
+  const control = orig.model ?? latest('opus')
   // Phase 3 of the learning experiment (learn.ts): unless asked for specific models, Thompson-sample one
   // cloud challenger by expected (matches the original) × (cost saved), instead of replaying every model.
   const bandit = !only?.length && c.bandit !== false && c.models.length > 1
@@ -529,7 +530,7 @@ export function syncTrialQuota(tid: string, usage?: UsageSnapshot, now = Date.no
 }
 
 export function cloudGate() {
-  const g = learningGate('claude-opus-5-5')!
+  const g = learningGate('opus')!
   return { ...g, waiting: get<any>(`select count(*) n from shadow_trials where status in ('queued', 'paused', 'judging') and (model like 'claude-%' or status = 'judging')`)?.n ?? 0 }
 }
 
@@ -538,7 +539,7 @@ export function cloudGate() {
 export function drainCloud() {
   for (const t of all<any>(`select id, run_id, model, status from shadow_trials where status in ('queued', 'judging')`)) {
     if (watching.has(t.id) || (t.status === 'queued' && isLocalModel(t.model))) continue
-    const gate = learningGate(t.status === 'judging' ? 'claude-opus-5-5' : t.model)
+    const gate = learningGate(t.status === 'judging' ? 'opus' : t.model)
     if (gate?.paused) { run('update shadow_trials set error = ? where id = ?', gate.reason, t.id); continue }
     try {
       if (t.status === 'queued' && !launch(t.id)) continue
@@ -590,7 +591,7 @@ async function finishTrial(tid: string) {
       notify()
     }
     const j = get<any>('select diff from shadow_trials where id = ?', tid)
-    const gate = learningGate('claude-opus-5-5')
+    const gate = learningGate('opus')
     if (j.diff?.trim() && gate?.paused) {
       run('update shadow_trials set error = ? where id = ?', gate.reason, tid)
       return

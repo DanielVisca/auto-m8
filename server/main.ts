@@ -18,6 +18,7 @@ import { mcpAccess, resetMcpRows } from './mcpaccess.ts'
 import { mcpLogins, onMcpLogin, startMcpLogin, submitMcpCode } from './mcplogin.ts'
 import { cloudBlockers, describe as describeRuntimes, needsFrom } from './runtimes.ts'
 import { codexDefaultModel, codexModels, codexReady } from './codex.ts'
+import { keepCurrent as keepClaudeCurrent, resolved as claudeResolved } from './claude-models.ts'
 import { syncAgents } from './agentsync.ts'
 import { chatUsage, engineFor, setEngine, usageSummary } from './turns.ts'
 import { createHash } from 'node:crypto'
@@ -654,7 +655,7 @@ route('POST', '/api/claude-billing/key', async (_m, req) => {
   return claudeBilling()
 })
 route('DELETE', '/api/claude-billing/key', () => { clearAnthropicKey(); clearCaps(); broadcast('settings'); return claudeBilling() })
-route('GET', '/api/local', async () => ({ ...await localStatus(), codex: { ...await codexReady(), models: codexModels(), default: codexDefaultModel() } }))
+route('GET', '/api/local', async () => ({ ...await localStatus(), claude: claudeResolved(), codex: { ...await codexReady(), models: codexModels(), default: codexDefaultModel() } }))
 route('POST', '/api/local/pull', async (_m, req) => pullModel(String((await body(req)).model ?? '')))
 route('GET', '/api/chat/:id/engine', m => ({ engine: engineFor(decodeURIComponent(m[1])) }))
 route('POST', '/api/chat/:id/engine', async (m, req) => { setEngine(decodeURIComponent(m[1]), String((await body(req)).engine ?? '')); return { ok: true } })
@@ -1622,3 +1623,6 @@ setInterval(stayAwakeTick, 15_000).unref()
 const agentSync = () => { const r = syncAgents({ command: !process.env.PERCH_PACKAGED && existsSync('/opt/homebrew/bin/node') ? '/opt/homebrew/bin/node' : process.execPath, /* the packaged app's own Node 26: a Homebrew node may be older */ args: [join(import.meta.dirname, 'mcp.ts')] }); if (Object.values(r).some(v => Array.isArray(v) ? v.length : v === 'updated' || typeof v === 'number' && v > 0 || 'error' in r)) console.log('[agentsync]', JSON.stringify(r)) }
 // A second instance (a dev or test server on another port) must not rewrite the live app's Codex/Cursor config.
 if (!process.env.PERCH_NO_AGENT_SYNC) { agentSync(); setInterval(agentSync, 60 * 60_000).unref() }
+// New Claude models (a Fable 5.3, an Opus 5.6) reach the picker and every alias-based chat without a
+// manual CLI upgrade: claude-models.ts updates the CLI and re-learns what each alias means.
+if (!process.env.PERCH_NO_AGENT_SYNC) { setTimeout(() => keepClaudeCurrent().catch(e => console.log('[claude-models]', e)), 3 * 60_000).unref(); setInterval(() => keepClaudeCurrent().catch(e => console.log('[claude-models]', e)), 6 * 60 * 60_000).unref() }

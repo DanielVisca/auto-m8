@@ -69,11 +69,14 @@ const FAVS = 'perch.engine.favs'
 const readFavs = (): string[] => { try { return JSON.parse(localStorage.getItem(FAVS) ?? '[]') } catch { return [] } }
 
 export function enginesFrom(local: any): Item[] {
+  // Each row is an alias the Claude CLI maps to its newest model; the server learns which one
+  // (claude-models.ts) so the label follows new releases: Fable 5.2 today, Fable 5.3 when it ships.
+  const ver = (a: string) => { const v = String(local?.claude?.models?.[a] ?? '').match(/^claude-[a-z]+-(\d+(?:-\d+)?)(?:-\d{8})?$/)?.[1]; return v ? ` ${v.replace('-', '.')}` : '' }
   const claude: Item[] = [
-    { value: 'claude:fable', name: 'Fable', tier: 'frontier', group: 'claude' },
-    { value: 'claude:opus', name: 'Opus', tier: 'frontier', group: 'claude' },
-    { value: 'claude:sonnet', name: 'Sonnet', tier: 'workhorse', group: 'claude' },
-    { value: 'claude:haiku', name: 'Haiku', tier: 'fast', group: 'claude' },
+    { value: 'claude:fable', name: `Fable${ver('fable')}`, tier: 'frontier', group: 'claude' },
+    { value: 'claude:opus', name: `Opus${ver('opus')}`, tier: 'frontier', group: 'claude' },
+    { value: 'claude:sonnet', name: `Sonnet${ver('sonnet')}`, tier: 'workhorse', group: 'claude' },
+    { value: 'claude:haiku', name: `Haiku${ver('haiku')}`, tier: 'fast', group: 'claude' },
   ]
   const cx = local?.codex
   const off = cx && !cx.ok ? String(cx.why) : undefined
