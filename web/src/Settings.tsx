@@ -722,7 +722,8 @@ function CodexCard({ onTerminal }: { onTerminal: (cmd: string, title: string) =>
       <div className="line">
         <span className={`dot ${c?.ok ? 'ok' : c ? 'bad' : 'pending'}`} />
         <span className="grow ellipsis">{!c ? 'checking…' : c.ok ? `Signed in${c.default ? ` · default ${c.default}` : ''}${c.models?.length ? ` · ${c.models.length} models in the model menu` : ''}` : c.why}</span>
-        <button className="small" onClick={() => onTerminal('codex login', 'Sign in to Codex')}>{c?.ok ? 'Switch account' : 'Sign in'}</button>
+        {c && !c.loginCmd ? <a className="small" href="https://openai.com/codex/" target="_blank" rel="noreferrer">Install Codex ↗</a>
+          : <button className="small" disabled={!c} onClick={() => onTerminal(c.loginCmd, 'Sign in to Codex')}>{c?.ok ? 'Switch account' : 'Sign in'}</button>}
       </div>
     </section>
   )

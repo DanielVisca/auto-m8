@@ -17,7 +17,7 @@ import { addSub, billingStatus, clearCaps, loginOf, pickSub, refreshLogins, remo
 import { mcpAccess, resetMcpRows } from './mcpaccess.ts'
 import { mcpLogins, onMcpLogin, startMcpLogin, submitMcpCode } from './mcplogin.ts'
 import { cloudBlockers, describe as describeRuntimes, needsFrom } from './runtimes.ts'
-import { codexDefaultModel, codexModels, codexReady } from './codex.ts'
+import { codexBin, codexDefaultModel, codexModels, codexReady } from './codex.ts'
 import { keepCurrent as keepClaudeCurrent, resolved as claudeResolved } from './claude-models.ts'
 import { syncAgents } from './agentsync.ts'
 import { chatUsage, engineFor, setEngine, usageSummary } from './turns.ts'
@@ -655,7 +655,9 @@ route('POST', '/api/claude-billing/key', async (_m, req) => {
   return claudeBilling()
 })
 route('DELETE', '/api/claude-billing/key', () => { clearAnthropicKey(); clearCaps(); broadcast('settings'); return claudeBilling() })
-route('GET', '/api/local', async () => ({ ...await localStatus(), claude: claudeResolved(), codex: { ...await codexReady(), models: codexModels(), default: codexDefaultModel() } }))
+route('GET', '/api/local', async () => ({ ...await localStatus(), claude: claudeResolved(), codex: { ...await codexReady(), models: codexModels(), default: codexDefaultModel(), loginCmd: codexLoginCmd() } }))
+// The terminal's PATH often lacks codex (it ships inside the ChatGPT app), so sign in with the path auto-m8 found.
+const codexLoginCmd = () => { const b = codexBin(); return b ? `'${b.replace(/'/g, `'\\''`)}' login` : null }
 route('POST', '/api/local/pull', async (_m, req) => pullModel(String((await body(req)).model ?? '')))
 route('GET', '/api/chat/:id/engine', m => ({ engine: engineFor(decodeURIComponent(m[1])) }))
 route('POST', '/api/chat/:id/engine', async (m, req) => { setEngine(decodeURIComponent(m[1]), String((await body(req)).engine ?? '')); return { ok: true } })

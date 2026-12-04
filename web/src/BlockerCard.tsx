@@ -4,7 +4,7 @@
 // other connections still missing ("while you're at it"), none of which block anything.
 // Works with no model available (blockers.ts is plain regexes).
 import { useEffect, useRef, useState } from 'react'
-import { post, sendChat, useLive } from './api'
+import { api, post, sendChat, useLive } from './api'
 import { serverLabel, type Blocker, type BlockerKind } from './blockers.ts'
 
 type Props = { blocker: Blocker; convId?: string | null; resend?: string; compact?: boolean }
@@ -52,7 +52,7 @@ function optional(st: any, local: any, except: BlockerKind): Blocker[] {
 
 function startFix(b: Blocker, convId?: string | null) {
   if (b.kind === 'claude-login') return post<any>('/api/claude/login', { conversationId: convId })
-  if (b.kind === 'codex-login') return runInTerminal('codex login', 'Sign in to Codex', convId)
+  if (b.kind === 'codex-login') return api.get('/api/local').then((l: any) => runInTerminal(l?.codex?.loginCmd ?? 'codex login', 'Sign in to Codex', convId))
   if (b.kind === 'gh-login') return runInTerminal('gh auth login --web', 'Sign in to GitHub', convId)
   if (b.kind === 'claude-missing') return runInTerminal('curl -fsSL https://claude.ai/install.sh | bash', 'Install Claude Code', convId)
   if (b.kind === 'mcp-auth') return post('/api/mcp/login', { server: b.server })
