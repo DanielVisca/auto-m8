@@ -10,7 +10,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLive } from './api'
 
-export type GAtom = { kind: string; text: string; origin: 'evidence' | 'user' | 'memory' | 'model'; source?: string; snippet?: string }
+export type GAtom = { kind: string; text: string; origin: 'evidence' | 'user' | 'memory' | 'model' | 'chosen' | 'restated' | 'derived' | 'unverifiable'; source?: string; snippet?: string }
 export type GClaim = { text: string; type: string; support: string | null; hedged: boolean; method: string; atoms: GAtom[] }
 export type GFlag = { claim: string; flag: string; severity: 'high' | 'medium'; reason: string }
 export type GWork = { id: string; tool: string; kind: string; what: string; file?: string; seen?: number; total?: number; error?: boolean }
@@ -160,7 +160,10 @@ export function GroundMark({ convId, reply }: { convId: string; reply?: GReply }
 
 // ---------- the panel ----------
 const ORIGIN: Record<string, { label: string; cls: string }> = {
-  evidence: { label: 'tool output', cls: 'ok' }, user: { label: 'given to it', cls: 'given' }, memory: { label: 'memory', cls: 'mem' }, model: { label: 'nowhere', cls: 'bad' },
+  evidence: { label: 'tool output', cls: 'ok' }, derived: { label: 'worked out from tool output', cls: 'ok' },
+  user: { label: 'given to it', cls: 'given' }, memory: { label: 'memory', cls: 'mem' },
+  chosen: { label: 'its own tool call', cls: 'given' }, restated: { label: 'its own earlier reply', cls: 'mem' },
+  unverifiable: { label: 'maybe a screenshot (unchecked)', cls: 'unk' }, model: { label: 'nowhere', cls: 'bad' },
 }
 const KIND_ICON: Record<string, string> = { file_read: '▤', search: '⌕', mcp: '◇', tool: '•', listing: '☰' }
 const fmtTime = (t: number) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
@@ -187,8 +190,8 @@ function Breakdown({ convId, r, focus }: { convId: string; r: GReply; focus?: st
   const backed = r.claims.filter(c => !by.has(c.text) && c.atoms.length)
   const unchecked = r.claims.filter(c => !by.has(c.text) && !c.atoms.length)
   const counts = {
-    tool: backed.filter(c => c.atoms.every(a => a.origin === 'evidence')).length,
-    given: backed.filter(c => c.atoms.some(a => a.origin === 'user' || a.origin === 'memory') && !c.atoms.some(a => a.origin === 'model')).length,
+    tool: backed.filter(c => c.atoms.every(a => a.origin === 'evidence' || a.origin === 'derived')).length,
+    given: backed.filter(c => c.atoms.some(a => a.origin !== 'evidence' && a.origin !== 'derived' && a.origin !== 'model') && !c.atoms.some(a => a.origin === 'model')).length,
     mixed: backed.filter(c => c.atoms.some(a => a.origin === 'model')).length + glance.length,
     flagged: flaggedClaims.length, unchecked: unchecked.length,
   }
@@ -255,7 +258,7 @@ function ClaimRow({ convId, at, c, flags, open, focus }: { convId: string; at: n
 }
 
 function Source({ a }: { a: GAtom }) {
-  if (a.origin === 'model') return <div className="g-source bad small">No tool output, message or memory file contained <code>{a.text}</code>. The agent produced it{a.kind === 'number' || a.kind === 'time' ? ', or worked it out from something it saw' : ''}.</div>
+  if (a.origin === 'model') return <div className="g-source bad small">Nothing it saw contained <code>{a.text}</code>{a.kind === 'number' ? ' in any form: not as written, rounded, in another unit, or worked out from two numbers it had' : a.kind === 'time' ? ', and no timestamp it saw falls in that minute' : ''}. The agent produced it.</div>
   const needle = a.kind === 'quote' ? a.text.replace(/`/g, '') : a.text.replace(/\s?(UTC|days?|hours?|minutes?)$/i, '')
   const snip = a.snippet ?? ''
   const i = snip.toLowerCase().indexOf(needle.toLowerCase())

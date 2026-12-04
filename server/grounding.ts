@@ -16,6 +16,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { all, run } from './db.ts'
+import { anchorWords, derive, findId, idKey, locateQuantity, numbersIn, numbersNear, parseQuantity, specific, type Quantity } from './groundvalues.ts'
 import { LIMITS, DOC_EXT, lineCount, readRanges, seenLines, noteEvent as noteCoverage, forgetChat as forgetCoverage } from './coverage.ts'
 
 run(`create table if not exists grounding_claims (conversation_id text not null, at integer not null, text text not null, type text not null,
@@ -27,15 +28,15 @@ run(`create table if not exists grounding_replies (conversation_id text not null
 run('create index if not exists grounding_claims_conv on grounding_claims (conversation_id, at)')
 // Which rules produced a chat's rows. Bump RULES when the checks change: the next time someone opens a
 // chat's breakdown, it's rebuilt from the transcript with the new rules.
-export const RULES = 5
+export const RULES = 6
 run('create table if not exists grounding_meta (conversation_id text primary key, rules integer not null)')
 run('create index if not exists grounding_flags_conv on grounding_flags (conversation_id, at)')
 
-type Span = { id: string; name: string; input: any; output: string; kind?: string; target?: string; scopeAll?: boolean }
-type Trace = { spans: Map<string, Span>; pending: Map<string, { name: string; input: any }>; user: string[]; turnTools: number; turnSpans: string[] }
+type Span = { id: string; name: string; input: any; output: string; kind?: string; target?: string; scopeAll?: boolean; image?: boolean }
+type Trace = { spans: Map<string, Span>; pending: Map<string, { name: string; input: any }>; user: string[]; said: string[]; seenValues: Map<string, string>; turnTools: number; turnSpans: string[] }
 const traces = new Map<string, Trace>()
 const MAX_SPANS = 400, MAX_OUT = 200_000
-const trace = (id: string) => { let t = traces.get(id); if (!t) traces.set(id, t = { spans: new Map(), pending: new Map(), user: [], turnTools: 0, turnSpans: [] }); return t }
+const trace = (id: string) => { let t = traces.get(id); if (!t) traces.set(id, t = { spans: new Map(), pending: new Map(), user: [], said: [], seenValues: new Map(), turnTools: 0, turnSpans: [] }); return t }
 const textOf = (c: any): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : x?.text ?? '').join('') : ''
 
 // Fed every chat event (chat.ts emit).
@@ -49,7 +50,15 @@ export function noteEvent(chatId: string, ev: any) {
   }
   const blocks: any[] = ev.message?.content ?? []
   if (!Array.isArray(blocks)) return
-  if (ev.type === 'assistant') for (const b of blocks) if (b?.type === 'tool_use') trace(chatId).pending.set(b.id, { name: b.name, input: b.input ?? {} })
+  if (ev.type === 'assistant') for (const b of blocks) {
+    if (b?.type === 'tool_use') trace(chatId).pending.set(b.id, { name: b.name, input: b.input ?? {} })
+    // What it said itself (between tool calls, and its replies): a value it repeats isn't new.
+    if (b?.type === 'text' && b.text) {
+      const t = trace(chatId); t.said.push(String(b.text).slice(0, 50_000))
+      let size = t.said.reduce((n, x) => n + x.length, 0)
+      while (size > 3_000_000 && t.said.length > 1) size -= t.said.shift()!.length
+    }
+  }
   if (ev.type === 'user') {
     const t = traces.get(chatId)
     if (!t) return
@@ -58,7 +67,8 @@ export function noteEvent(chatId: string, ev: any) {
       const call = t.pending.get(b.tool_use_id)
       if (!call) continue
       t.pending.delete(b.tool_use_id)
-      t.spans.set(b.tool_use_id, { id: b.tool_use_id, name: call.name, input: call.input, output: textOf(b.content).slice(0, MAX_OUT) })
+      const image = Array.isArray(b.content) && b.content.some((x: any) => x?.type === 'image')
+      t.spans.set(b.tool_use_id, { id: b.tool_use_id, name: call.name, input: call.input, output: textOf(b.content).slice(0, MAX_OUT), image })
       t.turnTools++; t.turnSpans.push(b.tool_use_id); if (t.turnSpans.length > 200) t.turnSpans.shift()
       if (t.spans.size > MAX_SPANS) t.spans.delete(t.spans.keys().next().value!)
     }
@@ -103,23 +113,25 @@ export function sentences(reply: string): string[] {
 
 const ATOMS: [string, RegExp][] = [
   ['date', /\b\d{4}-\d{2}-\d{2}\b/g],
-  ['time', /\b\d{1,2}:\d{2}(?:\s?UTC)?\b/g],
+  ['time', /(?<![\w:.])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d:])(?:\s?UTC)?\b/g], // not file:line:col (mod.rs:35:60) or 02:11:24
   ['line_ref', /\blines?\s+(\d{1,6})(?:\s*[–-]\s*(\d{1,6}))?/gi],
   ['file_line', /\b([\w./-]+\.\w{1,6}):(\d{1,6})\b/g],
   ['section', /§\s?\d+(?:\.\d+)*/g],
   ['url', /https?:\/\/\S+[^\s.,)]/g],
   ['file', /\b[\w./-]+\.(?:md|ts|tsx|js|mjs|cjs|py|go|rs|csv|ya?ml|json|sql|txt|toml)\b/g],
-  ['id', /(?:#\d{2,7}\b|\b[0-9a-f]{7,40}\b(?=\W|$))/g],
+  ['id', /(?:#\d{2,7}\b|(?<![\w/-])[0-9a-f]{7,40}\b(?=\W|$))/g],
   ['quote', /`([^`]{3,80})`/g],
-  ['number', /(?<![\w.#§:/-])\d[\d,]*(?:\.\d+)?(?:\s?(?:%|days?|hours?|minutes?|ms|s|GB|MB|GiB|TB|KB|x|×))?(?![\w-])/g],
+  ['number', /(?<![\w.#§:/-])\d(?:[\d,]*\d)?(?:\.\d+)?(?:\s?(?:%|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|ms|µs|us|ns|sec|min|[KMGT]iB|[KMGT]B|[smh]|[kKMB]|x|×))?(?![\w-]|\.\d)/g], // not a version (2.4.6)
 ]
-export type Atom = { kind: string; text: string; groups: string[]; origin?: 'evidence' | 'user' | 'memory' | 'model'; span_ids?: string[]; source?: string; snippet?: string }
+export type Atom = { kind: string; text: string; groups: string[]; origin?: 'evidence' | 'user' | 'memory' | 'model' | 'chosen' | 'restated' | 'derived' | 'unverifiable'; span_ids?: string[]; source?: string; snippet?: string }
 export function atomsOf(sentence: string): Atom[] {
   const out: Atom[] = [], taken: [number, number][] = []
   for (const [kind, re] of ATOMS) for (const m of sentence.matchAll(re)) {
     const a = m.index!, b = a + m[0].length
     if (taken.some(([x, y]) => a < y && b > x)) continue
-    taken.push([a, b]); out.push({ kind, text: m[0], groups: m.slice(1) })
+    taken.push([a, b])
+    if (kind === 'url' && /[<{]/.test(m[0])) continue // a template: https://github.com/…/pull/<n>
+    out.push({ kind, text: m[0], groups: m.slice(1) })
   }
   return out
 }
@@ -142,7 +154,7 @@ export type Flag = { claim: string; flag: string; severity: 'high' | 'medium'; r
 
 // reported: the reply follows tool calls in this turn. A reply with none is ideas or a plan, not a
 // report, so its numbers aren't checked as if they were read from somewhere.
-export function analyze(reply: string, spans: Span[], userText: string, cwd: string, ranges: Map<string, [number, number][]>, reported = true, memory = '') {
+export function analyze(reply: string, spans: Span[], userText: string, cwd: string, ranges: Map<string, [number, number][]>, reported = true, memory = '', said = '', prior: Map<string, string> = new Map()) {
   for (const s of spans) classify(s, cwd)
   const searches = spans.filter(s => s.kind === 'search')
   const userNorm = norm(userText), memNorm = norm(memory)
@@ -171,9 +183,30 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
     const c: Claim = { text, type, hedged, atoms: [], support: null, span_ids: [], method: 'rule' }
     const flag = (kind: string, reason: string) => flags.push({ claim: text, flag: kind, severity: !hedged && type !== 'recommendation' ? 'high' : 'medium', reason })
 
+    const sentenceNums = [...numbersIn(text)]
     for (const a of atoms) {
       let origin: Atom['origin'] = 'model', ids: string[] = [], token: RegExp | null = null
-      if (a.kind === 'line_ref' || a.kind === 'file_line') {
+      let source: string | undefined, snippet: string | undefined, q: Quantity | null = null
+      const key = a.kind === 'id' || a.kind === 'url' ? idKey(a.kind, a.text) : null
+      const typed = a.kind === 'number' ? (q = parseQuantity(a.text)) : key
+      if (typed) {
+        const g = q ? groundNumber(q, a.text, text, sentenceNums, spans, userText, memory, said, c.atoms) : groundId(key!, spans, userText, memory, said)
+        origin = g.origin; ids = g.ids; source = g.source; snippet = g.snippet
+        if (origin === 'restated' && prior.get(a.text) === 'model') source = `repeats what it said earlier, where it wasn't backed either`
+        const vague = q ? !specific(q) : false
+        if (origin === 'model' && !vague && reported && !hedged && type !== 'recommendation')
+          flags.push({ claim: text, flag: 'value_not_in_evidence', severity: q ? 'medium' : 'high',
+            reason: q ? `"${a.text}" isn't in any tool output, your messages, memory, or its own earlier text, and isn't a ratio or difference of numbers it had`
+                      : `${key!.label} (${a.text}) isn't in any tool output or tool call, your messages, memory, or its own earlier text` })
+      } else if (a.kind === 'time' && SCHEDULED.test(text.slice(0, text.indexOf(a.text) + a.text.length))) {
+        origin = 'chosen'; source = 'a time it set for itself (a plan, not something it read)'
+      } else if (a.kind === 'time') {
+        const g = groundTime(a.text, spans, userText, memory, said)
+        origin = g.origin; ids = g.ids; source = g.source; snippet = g.snippet
+        if (origin === 'model' && reported && !hedged && type !== 'recommendation' && !/^\d:\d\d$/.test(a.text)) // "1:14" is a length, not a clock time
+          flags.push({ claim: text, flag: 'value_not_in_evidence', severity: 'medium', reason: `${a.text} isn't a time in any tool output (as written, or converted from a timestamp), your messages, memory, or its own earlier text` })
+        if (origin === 'model' && /^\d:\d\d$/.test(a.text)) { origin = 'chosen'; source = 'a length (m:ss), not a clock time' }
+      } else if (a.kind === 'line_ref' || a.kind === 'file_line') {
         const from = Number(a.kind === 'line_ref' ? a.groups[0] : a.groups[1]), to = Number(a.kind === 'line_ref' ? a.groups[1] || from : from)
         const targets = a.kind === 'file_line' ? [...touched].filter(f => f.endsWith(a.groups[0])) : refs
         const seen = targets.some(f => (ranges.get(f) ?? []).some(([x, y]) => from <= y && to >= x))
@@ -194,14 +227,15 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
         const found = (txt: string, nt: string) => num ? !!token && token.test(txt) : nt.includes(t) || (token ? token.test(txt) : false)
         const hit = spans.filter(s => sec ? sec.test(s.output) : found(s.output, norm(s.output)))
         ids = hit.map(s => s.id)
-        origin = hit.length ? 'evidence' : found(userText, userNorm) ? 'user' : found(memory, memNorm) ? 'memory' : 'model'
+        origin = hit.length ? 'evidence' : found(userText, userNorm) ? 'user' : found(memory, memNorm) ? 'memory' : said && found(said, norm(said)) ? 'restated' : 'model'
+        if (origin === 'model' && /`[^`]*$/.test(text.slice(0, text.indexOf(a.text))) && a.kind === 'section') origin = 'chosen' // `§4.1` as an example of a format
         // Backticked names are the agent naming things (a design, a command), not values it read.
         if (origin === 'model' && reported && a.kind !== 'quote' && material(a) && !hedged && type !== 'recommendation')
           flags.push({ claim: text, flag: 'value_not_in_evidence', severity: a.kind === 'number' || a.kind === 'time' ? 'medium' : 'high', // a number or a time may be the agent's own arithmetic or timezone conversion
             reason: `"${a.text}" is in no tool output and wasn't given by you: the model produced it${a.kind === 'number' || a.kind === 'time' ? ' (or worked it out)' : ''}` })
       }
       // Where exactly it was found, so a person can check it by eye.
-      let source: string | undefined, snippet: string | undefined
+      if (source) { c.atoms.push({ ...a, origin, span_ids: ids, source, snippet }); c.span_ids.push(...ids); continue }
       const needle = a.kind === 'quote' ? a.groups[0] : a.kind === 'file_line' ? `${basename(a.groups[0])}:${a.groups[1]}` : a.kind === 'line_ref' ? '' : a.text.replace(/\s?(UTC|days?|hours?|minutes?)$/i, '')
       if (origin === 'evidence') {
         const sp = spans.find(s => ids.includes(s.id)) ?? (a.kind === 'file_line' || a.kind === 'line_ref' || a.kind === 'file' ? spans.find(s => needle && s.output.includes(needle)) : undefined)
@@ -244,7 +278,8 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
     }
 
     if (!c.support) {
-      const ev = c.atoms.filter(a => a.origin === 'evidence').length, model = c.atoms.filter(a => a.origin === 'model' && material(a)).length, mem = c.atoms.filter(a => a.origin === 'memory').length
+      const ev = c.atoms.filter(a => a.origin === 'evidence' || a.origin === 'derived' || a.origin === 'restated').length, mem = c.atoms.filter(a => a.origin === 'memory').length
+      const model = c.atoms.filter(a => a.origin === 'model' && (a.kind === 'number' ? (q => !q || specific(q))(parseQuantity(a.text)) : material(a))).length
       c.support = !c.atoms.length ? null : model ? (ev || mem ? 'mixed' : 'none') : mem && !ev ? 'memory' : 'evidence'
       if (c.support === null) c.method = 'none'
     }
@@ -252,6 +287,91 @@ export function analyze(reply: string, spans: Span[], userText: string, cwd: str
     claims.push(c)
   }
   return { claims, flags }
+}
+
+// A time it set for itself: "brings me back at 09:20", "I'll check again by 14:00".
+const SCHEDULED = /\b(?:will|I'll|I will|we'll|brings? me back|check (?:again|back)|follow.?up|next check|until|by|before|after)\b[^.]*\b(?:at|by|until|before|after|around)\s+\d{1,2}:\d{2}$/i
+const RECENT_PICS = 12
+const LINEISH = /\blines?\b|\bL\d|\.[a-z]{1,5}[:#]L?\d|\d\s*[–-]\s*\d/i
+const inputText = (s: Span) => { const i = s.input; return typeof i === 'string' ? i : JSON.stringify(i ?? {}) }
+type Grounded = { origin: NonNullable<Atom['origin']>; ids: string[]; source?: string; snippet?: string }
+const fmtNum = (x: number) => Math.abs(x) >= 1000 && Number.isInteger(x) ? x.toLocaleString('en-US') : String(+x.toPrecision(10))
+
+// A number: in a tool result (as written, rounded, or in another unit), in a call it made, given to
+// it, remembered, said by it earlier, or worked out from two numbers it had.
+function groundNumber(q: Quantity, raw: string, sentence: string, sentenceNums: number[], spans: Span[], userText: string, memory: string, said: string, siblings: Atom[]): Grounded {
+  const how = (m: { x: number; scale: number; how: string }) => m.how === 'exact' ? '' : ` (it wrote ${raw} for ${fmtNum(m.x)}${m.how === 'unit' ? ' in another unit' : ''})`
+  const words = anchorWords(sentence), lines = { lines: LINEISH.test(sentence) }
+  for (const s of spans) { const m = locateQuantity(q, s.output, words, lines); if (m) return { origin: 'evidence', ids: [s.id], source: describe(s) + how(m), snippet: cut(s.output, m.index, 12) } }
+  for (const s of spans) { const it = inputText(s), m = locateQuantity(q, it, words, lines); if (m) return { origin: 'chosen', ids: [s.id], source: `a value it put in its own tool call: ${describe(s)}`, snippet: cut(it, m.index, 12) } }
+  for (const [origin, txt, label] of [['user', userText, 'given to the agent (your message or an event)'], ['memory', memory, 'memory (CLAUDE.md or memory files)'], ['restated', said, 'what it said earlier in this chat']] as const) {
+    const m = txt ? locateQuantity(q, txt, words, lines) : null; if (m) return { origin, ids: [], source: label + how(m), snippet: cut(txt, m.index, 12) }
+  }
+  // Operands: the other numbers in the sentence ("3.2% (711 of 22,188)"), and the lines its other
+  // values came from.
+  const windows: number[][] = []
+  for (const sib of siblings) for (const id of sib.span_ids ?? []) {
+    const s = spans.find(x => x.id === id), sq = sib.kind === 'number' ? parseQuantity(sib.text) : null
+    const m = s && sq ? locateQuantity(sq, s.output, words) : null
+    if (s && m) windows.push(numbersNear(s.output, m.index))
+  }
+  const d = derive(q, sentenceNums, windows)
+  if (d) return { origin: 'derived', ids: [], source: `worked out from numbers it had: ${fmtNum(d.a)} ${d.op === 'change' ? 'vs' : d.op} ${fmtNum(d.b)}` }
+  return screenshot(spans)
+}
+// An id or link: printed by a tool, named in a call it made (gh pr view 143104), given, remembered or said earlier.
+function groundId(k: NonNullable<ReturnType<typeof idKey>>, spans: Span[], userText: string, memory: string, said: string): Grounded {
+  for (const s of spans) {
+    const out = s.output.includes('\\/') ? s.output.replace(/\\\//g, '/') : s.output // JSON escapes slashes: github.com\/PostHog
+    let i = findId(k, out)
+    // `gh pr list` / `gh search prs` print a PR as a bare number in a table row.
+    if (i < 0 && k.bare && /\bgh\s+(?:pr|search|issue)\b|github/i.test(inputText(s) + s.name)) i = out.search(new RegExp(`(?<![\\d.])${k.bare}(?![\\d.])`))
+    if (i >= 0) return { origin: 'evidence', ids: [s.id], source: describe(s), snippet: cut(out, i, 20) }
+  }
+  for (const s of spans) { const it = inputText(s), i = findId(k, it); if (i >= 0) return { origin: 'evidence', ids: [s.id], source: `named in a tool call it made: ${describe(s)}`, snippet: cut(it, i, 20) } }
+  for (const [origin, txt, label] of [['user', userText, 'given to the agent (your message or an event)'], ['memory', memory, 'memory (CLAUDE.md or memory files)'], ['restated', said, 'what it said earlier in this chat']] as const) {
+    const i = txt ? findId(k, txt) : -1; if (i >= 0) return { origin, ids: [], source: label, snippet: cut(txt, i, 20) }
+  }
+  return screenshot(spans)
+}
+// Not in any text, but it looked at screenshots this chat: it may have read it there. Unverifiable, not made up.
+// Only screenshots it looked at recently: one image early in a long chat used to excuse every later
+// value (half of all made-up values in the mutation test passed as "unverifiable").
+function screenshot(spans: Span[]): Grounded {
+  const pics = spans.slice(-RECENT_PICS).filter(s => s.image)
+  return pics.length ? { origin: 'unverifiable', ids: pics.slice(-3).map(s => s.id), source: `not in any text it saw; it may have read it off a screenshot (${describe(pics.at(-1)!)}), which these rules can't check` } : { origin: 'model', ids: [] }
+}
+// A clock time: written in a tool output, or a timestamp there (ISO or epoch) that falls in that minute, in UTC or local time.
+function groundTime(raw: string, spans: Span[], userText: string, memory: string, said: string): Grounded {
+  const [h, m] = raw.match(/(\d{1,2}):(\d{2})/)!.slice(1).map(Number), utc = /UTC/i.test(raw)
+  const want = `${h}:${String(m).padStart(2, '0')}`
+  const sources: [Atom['origin'], string, string, string[]][] = [...spans.map(s => ['evidence', s.output, describe(s), [s.id]] as [Atom['origin'], string, string, string[]]),
+    ['user', userText, 'given to the agent (your message or an event)', []], ['memory', memory, 'memory (CLAUDE.md or memory files)', []], ['restated', said, 'what it said earlier in this chat', []]]
+  for (const [origin, txt, label, ids] of sources) {
+    if (!txt) continue
+    const i = clockIndex(txt, want, utc)
+    if (i >= 0) return { origin: origin!, ids, source: label, snippet: cut(txt, i, 24) }
+  }
+  return screenshot(spans)
+}
+const clockCache = new Map<string, Map<string, number>>()
+// Every minute a text names: "05:10", "2026-11-18T22:28:00Z", 1795046880 (epoch s or ms), as UTC and local.
+function clockIndex(text: string, want: string, utcOnly: boolean): number {
+  const k = (utcOnly ? 'u' : 'a') + text.length + text.slice(0, 64) + text.slice(-64)
+  let idx = clockCache.get(k)
+  if (!idx) {
+    idx = new Map()
+    const add = (d: Date, i: number) => {
+      const u = `${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, '0')}`, l = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
+      if (!idx!.has(u)) idx!.set(u, i)
+      if (!utcOnly && !idx!.has(l)) idx!.set(l, i)
+    }
+    for (const mm of text.matchAll(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g)) { const d = new Date(/Z|[+-]\d{2}:?\d{2}$/.test(mm[0]) ? mm[0] : mm[0] + 'Z'); if (!isNaN(+d)) add(d, mm.index!) }
+    for (const mm of text.matchAll(/(?<![\d.])(1[7-9]\d{8})(\d{3})?(?:\.\d+)?(?![\d])/g)) add(new Date(Number(mm[1]) * 1000), mm.index!)
+    for (const mm of text.matchAll(/(?<![\d:])(\d{1,2}):(\d{2})(?![\d])/g)) { const key = `${Number(mm[1])}:${mm[2]}`; if (!idx.has(key)) idx.set(key, mm.index!) }
+    clockCache.set(k, idx); if (clockCache.size > 800) clockCache.delete(clockCache.keys().next().value!)
+  }
+  return idx.get(want) ?? -1
 }
 
 export function describe(s: Span): string {
@@ -293,10 +413,15 @@ const normHead = (t: string) => t.replace(/[*_`#>|]/g, '').replace(/\s+/g, ' ').
 // key: whose stream to read (a backfill replays a transcript under its own key).
 export function recordReply(chatId: string, cwd: string, reply: string, now = Date.now(), key = chatId) {
   if (!reply || reply.length > 60_000) return null
+  if (key === chatId && !traces.has(key)) primeFromTranscript(chatId, cwd, reply) // a restart wiped what it saw
   const t = traces.get(key)
   const spans = t ? [...t.spans.values()] : []
   const ranges = readRanges(key)
-  const r = analyze(reply, spans, (t?.user ?? []).join('\n'), cwd, ranges, (t?.turnTools ?? 0) > 0, memoryText(cwd))
+  // Its own earlier text, minus this reply (its text blocks are in `said` too).
+  const head = reply.trim().slice(0, 200)
+  const said = (t?.said ?? []).filter(x => { const h = x.trim().slice(0, 200); return h && !reply.includes(h) && !x.includes(head) }).join('\n')
+  const r = analyze(reply, spans, (t?.user ?? []).join('\n'), cwd, ranges, (t?.turnTools ?? 0) > 0, memoryText(cwd), said, t?.seenValues)
+  if (t) for (const c of r.claims) for (const a of c.atoms) if (!t.seenValues.has(a.text)) t.seenValues.set(a.text, a.origin ?? 'model')
   // The work this turn: each tool call, and for files how much of them it has seen so far.
   const work = (t?.turnSpans ?? []).map(id => t!.spans.get(id)).filter(Boolean).map(sp => {
     const s = sp!
@@ -328,20 +453,40 @@ export async function backfill(chatId: string, path: string | null, cwd: string)
   try {
     let n = 0
     for (const line of readFileSync(path, 'utf8').split('\n')) {
-      if (!line) continue
       if (++n % 200 === 0) await new Promise(r => setImmediate(r)) // a long transcript mustn't stall the server
-      let e: any; try { e = JSON.parse(line) } catch { continue }
-      if (e.type !== 'assistant' && e.type !== 'user') continue
-      const content = e.message?.content, at = Date.parse(e.timestamp) || 0
-      const given = e.type !== 'user' ? null : typeof content === 'string' ? content : Array.isArray(content) && !content.some((b: any) => b.type === 'tool_result') ? content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : null
-      if (given != null) { flush(); noteEvent(key, { type: 'perch_user', text: given }); continue }
-      noteCoverage(key, cwd, e); noteEvent(key, e)
-      if (e.type === 'assistant') { const txt = (content ?? []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join(''); if (txt) { last = txt; lastAt = at } }
+      replayLine(key, cwd, line, flush, (txt, at) => { last = txt; lastAt = at })
     }
     flush()
   } finally { forgetChat(key); forgetCoverage(key) }
   run('insert or replace into grounding_meta (conversation_id, rules) values (?, ?)', chatId, RULES)
   for (const f of onGrounding) try { f(chatId) } catch {}
+}
+
+// One transcript line into a trace: what it was given, what it called and saw, what it said.
+function replayLine(key: string, cwd: string, line: string, onGiven: () => void, onText: (txt: string, at: number) => void) {
+  if (!line) return
+  let e: any; try { e = JSON.parse(line) } catch { return }
+  if (e.type !== 'assistant' && e.type !== 'user') return
+  const content = e.message?.content, at = Date.parse(e.timestamp) || 0
+  const given = e.type !== 'user' ? null : typeof content === 'string' ? content : Array.isArray(content) && !content.some((b: any) => b.type === 'tool_result') ? content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : null
+  if (given != null) { onGiven(); noteEvent(key, { type: 'perch_user', text: given }); return }
+  noteCoverage(key, cwd, e); noteEvent(key, e)
+  if (e.type === 'assistant') { const txt = (content ?? []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join(''); if (txt) onText(txt, at) }
+}
+
+// After a server restart the live trace is empty, and every value from before it would read as
+// made up. Rebuild it from the chat's transcript (the last 20 MB) before checking the reply.
+function primeFromTranscript(chatId: string, cwd: string, reply: string) {
+  const path = all<{ path: string | null }>('select path from conversations where id = ?', chatId)[0]?.path
+  if (!path || !existsSync(path)) return
+  try {
+    const buf = readFileSync(path), from = Math.max(0, buf.length - 20_000_000)
+    const lines = buf.subarray(from).toString('utf8').split('\n')
+    if (from > 0) lines.shift() // a partial first line
+    for (const line of lines) replayLine(chatId, cwd, line, () => {}, () => {})
+    const t = traces.get(chatId)
+    if (t) { const h = reply.trim().slice(0, 200); t.said = t.said.filter(x => !reply.includes(x.trim().slice(0, 200)) && !x.includes(h)) }
+  } catch {}
 }
 
 export function claimsFor(chatId: string) {
