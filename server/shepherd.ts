@@ -383,9 +383,17 @@ function depStagesOf(plan: Plan | null) {
 // Post when our record says otherwise, or when GitHub shows something else. On 2026-11-17 two pending
 // statuses landed on #135741 from outside this server's record (it still said success), and since the
 // record matched, perch never corrected them: the PR sat blocked behind a verified prerequisite.
-export function planNeedsPost(recorded: string | null | undefined, pr: Pick<Snapshot, 'head' | 'planState'>, state: string) {
-  return recorded !== `${pr.head}:${state}` || (pr.planState !== undefined && pr.planState !== state)
+// But only a few times per head: when something else (another auto-m8 install on the same GitHub
+// account, with a different view of the prerequisites) keeps setting the opposite state, correcting
+// it every tick is a ping-pong that ran #139304 into GitHub's 1000-statuses-per-SHA cap (2026-12-04,
+// 977 failed posts). After PLAN_REPOSTS corrections the shepherd leaves it and asks once.
+export const PLAN_REPOSTS = 3
+export function planNeedsPost(recorded: string | null | undefined, pr: Pick<Snapshot, 'head' | 'planState'>, state: string, reposts = 0) {
+  if (recorded !== `${pr.head}:${state}`) return true
+  return pr.planState !== undefined && pr.planState !== state && reposts < PLAN_REPOSTS
 }
+// GitHub refuses more statuses for this SHA and context: nothing will land until a new head.
+export const statusCapHit = (e: any) => /maximum number of statuses/i.test(String(e?.stderr ?? '') + String(e?.message ?? e))
 
 // Prerequisites as a check on the PR, not a sentence in its description: a perch/plan status that
 // is pending until every "after" PR passed a production check. When they have, one comment says
@@ -400,13 +408,29 @@ async function planCheck(url: string, w: any, pr: Snapshot) {
   const waiting = waitingOn(plan, stages)
   const state = waiting.length ? 'pending' : 'success'
   const p = parse(url)
-  if (planNeedsPost(w.plan_status, pr, state)) {
+  const key = `${pr.head}:${state}`
+  const reposts = w.plan_status === key ? (w.plan_reposts ?? 0) : 0
+  if (planNeedsPost(w.plan_status, pr, state, reposts)) {
     const description = waiting.length
       ? `Waiting for ${waiting.map(u => `#${u.split('/').pop()}`).join(', ')} to be live and checked in production`
       : 'Prerequisites are live and passed their production checks'
-    await ghExec(['api', '-X', 'POST', `repos/${p.slug}/statuses/${pr.head}`, '-f', `state=${state}`, '-f', 'context=perch/plan', '-f', `description=${description.slice(0, 140)}`, '--silent'])
+    const repost = w.plan_status === key
+    try {
+      await ghExec(['api', '-X', 'POST', `repos/${p.slug}/statuses/${pr.head}`, '-f', `state=${state}`, '-f', 'context=perch/plan', '-f', `description=${description.slice(0, 140)}`, '--silent'])
+    } catch (e: any) {
+      if (!statusCapHit(e)) throw e
+      // Retrying every tick can't succeed; stop until the head moves, and say why once.
+      run('update shepherd_watch set plan_status = ?, plan_reposts = ? where url = ?', key, PLAN_REPOSTS + 1, url)
+      raisePlanFight(url, pr, state, 'GitHub has hit its limit of 1000 perch/plan statuses on this commit, so no more can be set until a new commit is pushed.')
+      return
+    }
     stale.add(url)
-    run('update shepherd_watch set plan_status = ? where url = ?', `${pr.head}:${state}`, url)
+    run('update shepherd_watch set plan_status = ?, plan_reposts = ? where url = ?', key, repost ? reposts + 1 : 0, url)
+    w.plan_status = key; w.plan_reposts = repost ? reposts + 1 : 0
+  } else if (pr.planState && pr.planState !== state && w.plan_status === key && reposts === PLAN_REPOSTS) {
+    // Ask once: the bump past the limit marks it asked.
+    run('update shepherd_watch set plan_reposts = ? where url = ?', PLAN_REPOSTS + 1, url)
+    raisePlanFight(url, pr, state, `auto-m8 set perch/plan to ${state} ${PLAN_REPOSTS + 1} times and something else set it back to ${pr.planState} each time. Most likely another auto-m8 (another machine or profile on the same GitHub account) watches this PR and sees its prerequisites differently.`)
   }
   if (state === 'success' && !w.receipt_at) {
     const lines = plan.after.map(u => {
@@ -418,6 +442,14 @@ async function planCheck(url: string, w: any, pr: Snapshot) {
     stale.add(url)
     run('update shepherd_watch set receipt_at = ?, seen_comment = max(seen_comment, ?) where url = ?', Date.now(), Number(stdout.trim()) || 0, url)
   }
+}
+
+function raisePlanFight(url: string, pr: Snapshot, state: string, why: string) {
+  const p = parse(url)
+  raise({ key: `planfight:${url}:${pr.head}`, source: 'shepherd', url,
+    title: `${p.repo}#${p.number}: auto-m8 stopped setting its perch/plan check`,
+    context: `${why}\nauto-m8 thinks it should be ${state}. It tries again on the next commit.`,
+    options: [], stakes: 'low' })
 }
 
 // The last thing a conversation said, read from its transcript (survives a perch restart).

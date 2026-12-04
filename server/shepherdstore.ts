@@ -33,6 +33,7 @@ for (const sql of [
   // Runs from your account: [start, end] windows. Anything you "posted" inside one was the shepherd.
   'alter table shepherd_watch add column own_windows text',
   'alter table shepherd_watch add column plan_status text', // head:state of the perch/plan status last set
+  'alter table shepherd_watch add column plan_reposts integer default 0', // times plan_status was re-posted because GitHub showed otherwise
   'alter table shepherd_watch add column receipt_at integer', // when the prerequisites receipt was posted
   'alter table shepherd_watch add column last_detail text', // the last "not deployed" reason, to spot one that never changes
   'alter table shepherd_watch add column after_urls text', // the plan's after: lines (json), for project graphs
