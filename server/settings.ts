@@ -40,6 +40,9 @@ export type Settings = {
   organize: { archiveDoneAfterDays: number }
   ai: { model: string; dailyBrief: boolean; attention?: boolean } // the model for briefs, history answers and skill search
   needs: { enabled: boolean; engine: string; maxRunsPerDay: number }
+  // Per-profile scope when profiles share a GitHub login (server/scope.ts): orgs whose PRs this profile never lists or
+  // shepherds, and whether it syncs PostHog scout reports (off in Personal so only Work's tokens go to work scouts).
+  github: { excludeOrgs: string[]; scouts: boolean }
   // Slack workspaces, so a <workspace>.slack.com link can open in the Slack app (slack.ts slackAppLink).
   // Each entry is "<workspace>:<team id>", e.g. "acme:T0123ABCD". A bare team id is used for any workspace.
   slack: { teams: string[] }
@@ -91,6 +94,7 @@ export const defaults: Settings = {
   organize: { archiveDoneAfterDays: 7 },
   ai: { model: 'sonnet', dailyBrief: true },
   needs: { enabled: true, engine: 'codex', maxRunsPerDay: 24 },
+  github: { excludeOrgs: [], scouts: true },
   slack: { teams: [] },
   remote: { enabled: false },
   mobile: { push: true, stayAwake: true, tailscale: false },

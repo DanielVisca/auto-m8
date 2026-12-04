@@ -15,6 +15,7 @@
 // Each PR gets one shepherd conversation in a worktree of its branch, resumed for every step, so
 // it keeps the PR's history. It marks what it posts, so its own replies never wake it again.
 // GitHub can't push to this laptop, so "the moment" is one GraphQL call every pollSeconds.
+import { purgeOutOfScope } from './scope.ts'
 import { prSubject } from './origin.ts'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -467,6 +468,7 @@ function lastReply(id: string, since: number) {
 // once: agent PRs are watched, the rest are remembered as not-agent so they aren't fetched again.
 async function enroll() {
   if (!settings.shepherd.auto || !autonomyOn()) return
+  purgeOutOfScope()
   const fresh = all<any>(`select url from prs where authored = 1 and state = 'OPEN'
     and not exists (select 1 from shepherd_watch w where w.url = prs.url)`).map(r => r.url)
   for (let i = 0; i < fresh.length; i += 20) {

@@ -5,6 +5,7 @@
 //  2. The shepherd's stage for PRs it follows (any repo): deploying, or live once it reached verifying.
 // A PR with neither has no signal: shown as unknown, never as deployed.
 import { all } from './db.ts'
+import { inScope } from './scope.ts'
 import { ghExec } from './gh.ts'
 
 export type Env = { env: string; status: 'deployed' | 'deploying' | 'failed'; at: number | null }
@@ -63,6 +64,7 @@ export const deployFor = (url: string, mergedAt: number | null, comments: any[])
 let cache: { at: number; days: number; data: any } | null = null
 export async function listDeploys(days = 14) {
   days = Math.max(1, Math.min(60, days || 14))
+  if (!inScope('PostHog')) return { days, fetchedAt: Date.now(), totals: { merged: 0, deployed: 0, deploying: 0, stuck: 0, failed: 0, unknown: 0 }, lag: { p50: null, p90: null, max: null }, prs: [] as any[] }
   if (cache && cache.days === days && Date.now() - cache.at < 10 * 60_000) return cache.data
   const since = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10)
   const q = `is:pr is:merged author:@me org:PostHog merged:>=${since}`

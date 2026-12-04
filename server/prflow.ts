@@ -9,6 +9,7 @@ import { all } from './db.ts'
 import { originatedPrs, originFor, prSubject } from './origin.ts'
 import { prBatch, ghExec } from './gh.ts'
 import { DATA_DIR } from './settings.ts'
+import { scopeQuery, inScope } from './scope.ts'
 import { recordError } from './errors.ts'
 
 const exec = promisify(execFile)
@@ -36,7 +37,8 @@ export function searchError(e: any, q: string, page: number): Error {
   return new Error(`GitHub PR search "${q}" (page ${page}): ${e?.killed ? 'timed out' : said.slice(0, 300) || 'failed'}`)
 }
 
-async function search(q: string, files = true) {
+async function search(q0: string, files = true) {
+  const q = scopeQuery(q0)
   const out: any[] = []
   for (let after: string | null = null, i = 0; i < 12; i++) {
     const args: string[] = ['api', 'graphql', '-f', `query=${files ? Q : Q.replace(/\n\s*files\(first:30\)\{nodes\{path additions deletions\}\}/, '')}`, '-F', `q=${q}`, ...(after ? ['-F', `after=${after}`] : [])]
@@ -114,6 +116,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 function loadStore() {
   if (!store && existsSync(storeFile)) { try { store = JSON.parse(readFileSync(storeFile, 'utf8')) } catch {} }
+  if (store) for (const u of Object.keys(store.prs)) if (!inScope(u)) delete store.prs[u]
   return store
 }
 

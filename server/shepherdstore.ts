@@ -1,5 +1,6 @@
 // The shepherd's watch list, shared by the server (which runs the shepherd) and the MCP process
 // (where agents add and remove PRs). No chat or GitHub imports here: the MCP process stays light.
+import { inScope } from './scope.ts'
 import { all, db, run } from './db.ts'
 
 db.exec(`create table if not exists shepherd_watch (
@@ -62,7 +63,7 @@ export function watch(url: string, source: 'auto' | 'manual' = 'manual') {
 run(`update shepherd_watch set source = 'manual' where source = 'not-agent' and enabled = 1`)
 // A deliberate stop: revive() leaves it alone, and the verify run it may have out is dropped.
 export const unwatch = (url: string) => run('update shepherd_watch set enabled = 0, awaiting = null, stopped_at = ? where url = ?', Date.now(), url)
-export const watched = () => all<any>('select url, enabled, source, stage, outcome, conversation_id, pending, paused_reason, runs, runs_day, last_run_at from shepherd_watch where source != \'not-agent\' order by created_at desc')
+export const watched = () => all<any>('select url, enabled, source, stage, outcome, conversation_id, pending, paused_reason, runs, runs_day, last_run_at from shepherd_watch where source != \'not-agent\' order by created_at desc').filter(w => inScope(w.url))
 
 
 // Nothing the shepherd stops on is permanent: blockers clear (a bump merges, a release gets
