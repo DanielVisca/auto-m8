@@ -175,7 +175,8 @@ export function watchSources() {
 }
 
 // PostHog tasks: Slack @PostHog requests, desktop tasks, scouts, ReviewHog. Yours only.
-export const posthogStatus: { ok: boolean; error?: string; user?: { id: number; email: string }; tasks?: number; lastSync?: number } = { ok: false }
+// checking: true until the first sync answers, so the UI shows a neutral state instead of a red dot with no reason.
+export const posthogStatus: { ok: boolean; checking?: boolean; error?: string; user?: { id: number; email: string }; tasks?: number; lastSync?: number } = { ok: false, checking: true }
 
 // Every PostHog call retries dropped connections, 429s and 5xx with backoff.
 // A project path built before a project was known (/api/projects/undefined/...) is never sent:
@@ -215,7 +216,7 @@ let phFailures = 0, phOfflineUntil = 0
 export const posthogBackoff = () => ({ failures: phFailures, until: phOfflineUntil })
 
 export async function syncTasks() {
-  if (!posthogKey()) { Object.assign(posthogStatus, { ok: false, error: 'No API key' }); return }
+  if (!posthogKey()) { Object.assign(posthogStatus, { ok: false, checking: false, error: 'No API key' }); return }
   if (Date.now() < phOfflineUntil) return
   try {
     await ensureUser()
@@ -265,13 +266,13 @@ export async function syncTasks() {
       } catch {}
     }
     phFailures = 0; phOfflineUntil = 0
-    Object.assign(posthogStatus, { ok: true, error: undefined, tasks: page.count, lastSync: Date.now() })
+    Object.assign(posthogStatus, { ok: true, checking: false, error: undefined, tasks: page.count, lastSync: Date.now() })
     resolveErrors('PostHog sync')
     emit('conversations')
   } catch (e: any) {
     if (friendly(e).transient) { phFailures++; phOfflineUntil = Date.now() + Math.min(15, 2 ** (phFailures - 1)) * 60_000 }
     const f = recordError('PostHog sync', e, 'Syncing PostHog tasks')
-    Object.assign(posthogStatus, { ok: false, error: f.message })
+    Object.assign(posthogStatus, { ok: false, checking: false, error: f.message })
   }
 }
 

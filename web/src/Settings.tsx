@@ -681,8 +681,8 @@ function ContextList({ st, settings, save, onTerminal, refreshing, recheck }: { 
       <h3>Context</h3>
       <ConnRow ok={st.gh?.ok} brand="github" label="GitHub" value={st.gh?.ok ? `${st.gh.account} · PRs, reviews, CI via gh` : st.gh?.error ?? 'checking…'}
         action={!st.gh?.ok && <button className="small" onClick={() => onTerminal('gh auth login', 'gh login')}>Log in</button>} />
-      <ConnRow ok={st.posthog?.ok ?? (st.posthog?.hasKey ? false : undefined)} brand="posthog" label="PostHog"
-        value={st.posthog?.ok ? `${st.posthog.user?.email ?? ''} · ${st.posthog.tasks} tasks${st.posthog.lastSync ? `, synced ${ago(st.posthog.lastSync) === 'now' ? 'just now' : ago(st.posthog.lastSync) + ' ago'}` : ''}` : st.posthog?.hasKey ? st.posthog.error : 'add a personal API key for tasks, skills and scouts'}
+      <ConnRow ok={st.posthog?.checking ? undefined : st.posthog?.ok ?? (st.posthog?.hasKey ? false : undefined)} brand="posthog" label="PostHog"
+        value={st.posthog?.checking && st.posthog?.hasKey ? 'checking…' : st.posthog?.ok ? `${st.posthog.user?.email ?? ''} · ${st.posthog.tasks} tasks${st.posthog.lastSync ? `, synced ${ago(st.posthog.lastSync) === 'now' ? 'just now' : ago(st.posthog.lastSync) + ' ago'}` : ''}` : st.posthog?.hasKey ? st.posthog.error : 'add a personal API key for tasks, skills and scouts'}
         open={!st.posthog?.hasKey && false}>
         <KeyForm placeholder={st.posthog?.hasKey ? 'replace key…' : 'phx_…'} has={!!st.posthog?.hasKey} onSave={k => post('/api/posthog/key', { key: k })} onRemove={() => post('/api/posthog/key', { key: '' })} />
         <div className="row-flex small" style={{ marginTop: 4 }}>
@@ -692,6 +692,7 @@ function ContextList({ st, settings, save, onTerminal, refreshing, recheck }: { 
           <span className="muted">project</span>
           <input size={6} defaultValue={settings.posthog.projectId || ''} placeholder="from key" onBlur={e => { const n = Number(e.target.value) || null; if (n !== (settings.posthog.projectId || null)) save({ posthog: { ...settings.posthog, projectId: n } }) }} />
         </div>
+        <div className="muted small">This key is auto-m8’s own: it syncs your PostHog tasks and runs skills and scouts.{(() => { const m = servers.filter(x => /posthog/i.test(x.name)); return m.length ? <> Agents in chats reach PostHog separately, through MCP servers: {m.map((x, i) => <span key={x.name}>{i ? ', ' : ''}<b>{x.name.replace(/^claude\.ai /, '')}</b> ({x.kind}{x.status === 'connected' ? '' : `, ${x.status}`})</span>)}.</> : null })()}</div>
         <div className="muted small">Create one at <a href={`${settings.posthog.host}/settings/user-api-keys`} target="_blank" rel="noreferrer">PostHog → Personal API keys</a> with read access to tasks, users and LLM skills (and scouts to run them). Kept in the macOS keychain.</div>
       </ConnRow>
       <ConnRow ok={st.appleNotes?.access === 'granted'} brand="notes" label="Apple Notes"
