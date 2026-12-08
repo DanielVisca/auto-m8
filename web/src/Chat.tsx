@@ -22,6 +22,7 @@ import { TermView } from './Term'
 import { WaitCard, turnWaits, type PromiseRow } from './Waits'
 import { CloudBar } from './Mobile'
 import { ApprovalBar, BrowserDock, SIDE_MIN_CHAT, useBrowser, useDockMode } from './BrowserView'
+import { PhoneDock, usePhone } from './PhoneView'
 import { createRoot, type Root } from 'react-dom/client'
 import { PR_URL, PrPill, PrRefs, bareRefs, knownPrs, linkPrRefs, type PrKnown } from './PrPill'
 import { agentSender, userBody } from '../../shared/messageOrigin'
@@ -771,6 +772,9 @@ export function Chat({ id, onOpen, onTerminal, settings, compact, panel, details
   const { data: browserData } = useBrowser()
   const browserOwned = !!id && !!browserData?.sessions.some(s => s.owner === id)
   const browserApprovals = id ? (browserData?.approvals ?? []).filter(a => a.owner === id && a.state === 'pending') : []
+  // The agent phone (server/phone.ts) floats over the chat whose agent used it last.
+  const { data: phoneData } = usePhone()
+  const phoneOwned = !!id && !!phoneData?.running && phoneData.owner === id
   // Where the live view sits: your last choice; with none, at the side when the chat is wide. A side
   // panel in a narrow chat drops to the strip below until the chat is wide again.
   const [dockChoice, setDockChoice] = useDockMode()
@@ -827,6 +831,7 @@ export function Chat({ id, onOpen, onTerminal, settings, compact, panel, details
       {id && btwOpen && <Btw id={id} onClose={() => setBtwOpen(false)} />}
       {id && browserOwned && <BrowserDock owner={id} approvals={browserApprovals} mode={dockMode} onMode={setDockChoice} />}
       {id && !browserOwned && browserApprovals.length > 0 && <div className="browser-dock collapsed"><ApprovalBar approvals={browserApprovals} /></div>}
+      {id && phoneOwned && <PhoneDock owner={id} />}
       <JumpToMine items={items} convId={id} scroller={scroller} />
       <Composer id={id} running={running} settings={settings} onStarted={onOpen} onBtw={() => setBtwOpen(true)} compact={compact} conv={conv} shownInThread={lastFailureBlocked(items)} />
     </div>

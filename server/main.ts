@@ -127,7 +127,7 @@ import { onPresence, presenceAll, presenceError, refreshPresence } from './prese
 import { moveToSection, onPrSections, resortSections } from './prsections.ts'
 import { approvals, browserEvents, closeIdleWindows, freezeIdleWindows, lowerChromePriority, onBrowserChange, pruneRecordings, resumeBrowser, setOwnerBusy } from './browser.ts'
 import { browserRoutes, browserSocket } from './browserroutes.ts'
-import { phoneTool } from './phone.ts'
+import { onPhoneChange, phoneSocket, phoneStatus, phoneTool, setPhonePaused } from './phone.ts'
 import { researchRoutes } from './productresearchroutes.ts'
 import { lookRoutes } from './look.ts'
 import { canvases as exploreCanvases, codebases as exploreCodebases, competitor as exploreCompetitor, competitors as exploreCompetitors, saveThumb, thumbFile } from './explorehub.ts'
@@ -816,6 +816,9 @@ route('POST', '/api/terms/:id/input', async (m, req) => {
 termEvents.add((owner, id, event, text) => inboxPush(owner, `term:${id}`, event, text))
 // The agent browser: a held click, a takeover, a crash wake the conversation that owns the window.
 browserRoutes(route, body)
+onPhoneChange.add(() => broadcast('phone'))
+route('GET', '/api/phone', () => phoneStatus())
+route('POST', '/api/phone/pause', async (_m, req) => { setPhonePaused(!!(await body(req)).paused); return phoneStatus() })
 route('POST', '/api/phone/tool', async (_m, req) => {
   const b = await body(req)
   try { return await phoneTool(String(b.owner ?? ''), b.args ?? {}) } catch (e: any) { return { text: `Phone error: ${e.message}`, error: true } }
@@ -1471,6 +1474,7 @@ function onUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, h
   const chat = url.pathname.match(/^\/ws\/chat\/([\w-]+)$/)
   const term = url.pathname.match(/^\/ws\/term\/([\w-]+)$/)
   const browser = url.pathname.match(/^\/ws\/browser\/([\w:.-]+)$/)
+  const phone = url.pathname === '/ws/phone'
   wss.handleUpgrade(req, socket, head, ws => {
     if (chat) {
       if (!chats.has(chat[1])) ws.send(JSON.stringify({ type: 'perch_state', state: 'exited' }))
@@ -1490,6 +1494,8 @@ function onUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, h
       ws.on('close', () => t.listeners.delete(l))
     } else if (browser) {
       browserSocket(decodeURIComponent(browser[1]), ws)
+    } else if (phone) {
+      phoneSocket(ws)
     } else ws.close()
   })
 }
