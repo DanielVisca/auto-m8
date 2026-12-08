@@ -57,8 +57,9 @@ async function ensurePhone(opts: { avd?: string; headless?: boolean } = {}) {
       const list = avds()
       const avd = opts.avd ?? list.find(playStore) ?? list[0]
       if (!avd) throw new Error('No Android virtual device. Create one in Android Studio > Device Manager with a "Google Play" system image.')
-      // A window by default: the user signs in to apps there themselves.
-      const child = spawn(EMULATOR, ['-avd', avd, '-no-boot-anim', ...(opts.headless ? ['-no-window'] : [])], { detached: true, stdio: 'ignore' })
+      // A window by default: the user signs in to apps there themselves. Public DNS: the emulator
+      // copies the Mac's resolvers at boot and loses DNS when the Mac changes networks or VPNs.
+      const child = spawn(EMULATOR, ['-avd', avd, '-no-boot-anim', '-dns-server', '1.1.1.1,8.8.8.8', ...(opts.headless ? ['-no-window'] : [])], { detached: true, stdio: 'ignore' })
       child.unref()
     }
     const until = Date.now() + 180_000
