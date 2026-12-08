@@ -127,6 +127,7 @@ import { onPresence, presenceAll, presenceError, refreshPresence } from './prese
 import { moveToSection, onPrSections, resortSections } from './prsections.ts'
 import { approvals, browserEvents, closeIdleWindows, freezeIdleWindows, lowerChromePriority, onBrowserChange, pruneRecordings, resumeBrowser, setOwnerBusy } from './browser.ts'
 import { browserRoutes, browserSocket } from './browserroutes.ts'
+import { phoneTool } from './phone.ts'
 import { researchRoutes } from './productresearchroutes.ts'
 import { lookRoutes } from './look.ts'
 import { canvases as exploreCanvases, codebases as exploreCodebases, competitor as exploreCompetitor, competitors as exploreCompetitors, saveThumb, thumbFile } from './explorehub.ts'
@@ -815,6 +816,10 @@ route('POST', '/api/terms/:id/input', async (m, req) => {
 termEvents.add((owner, id, event, text) => inboxPush(owner, `term:${id}`, event, text))
 // The agent browser: a held click, a takeover, a crash wake the conversation that owns the window.
 browserRoutes(route, body)
+route('POST', '/api/phone/tool', async (_m, req) => {
+  const b = await body(req)
+  try { return await phoneTool(String(b.owner ?? ''), b.args ?? {}) } catch (e: any) { return { text: `Phone error: ${e.message}`, error: true } }
+})
 researchRoutes(route, body)
 lookRoutes(route, body, PORT) // agents see boards and tile blocks rendered offscreen by the desktop app
 route('GET', '/api/explore/canvases', () => ({ boards: exploreCanvases() }))

@@ -24,6 +24,7 @@ import { toItems, type Item } from './transcript.ts'
 import { chatSubject, originChain, searchOrigins } from './origin.ts'
 import { originSyncStatus } from './originsync.ts'
 import { BROWSER_TOOL_DESCRIPTION } from './browsertool.ts'
+import { PHONE_TOOL_DESCRIPTION } from './phone.ts'
 import { convIdOf, convLink, MCP_SERVER } from '../shared/brand.ts'
 
 // Tools that only read: marked so read-only chats (plan mode, review helpers) can still use them.
@@ -93,6 +94,24 @@ const tools = [
       for: { type: 'string', enum: ['approval', 'resume', 'text'] }, approval_id: { type: 'string' }, text: { type: 'string' }, seconds: { type: 'number' },
       ok: { type: 'boolean' }, expect_text: { type: 'string', description: 'finish: text on the page that proves it worked (required to cache)' }, expect_url: { type: 'string' },
       path_id: { type: 'string' }, host: { type: 'string' }, values: { type: 'object', description: 'replay: swap recorded values, {old: new}' }, note: { type: 'string' },
+    }, required: ['action', 'conversation_id'] },
+  },
+  {
+    name: 'phone',
+    description: PHONE_TOOL_DESCRIPTION,
+    inputSchema: { type: 'object', properties: {
+      action: { type: 'string', enum: ['status', 'start', 'show', 'apps', 'launch', 'install', 'open', 'snapshot', 'screenshot', 'act', 'close'] },
+      conversation_id: { type: 'string', description: 'Yours' },
+      package: { type: 'string', description: 'launch/install: Android package id, e.g. com.ubercab' }, query: { type: 'string', description: 'install: Play Store search words' },
+      url: { type: 'string', description: 'open: a link or deep link' }, find: { type: 'string' }, mode: { type: 'string', enum: ['interactive', 'full'] },
+      steps: { type: 'array', items: { type: 'object', properties: {
+        do: { type: 'string', enum: ['tap', 'long_press', 'type', 'fill', 'press', 'scroll', 'swipe', 'wait'] },
+        ref: { type: 'string', description: 'e.g. p5 from the snapshot' }, name: { type: 'string', description: 'visible text or label, instead of ref' },
+        x: { type: 'number' }, y: { type: 'number' }, value: { type: 'string' }, submit: { type: 'boolean' }, key: { type: 'string' },
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, ms: { type: 'number' }, text: { type: 'string', description: 'wait: until this text shows' } }, required: ['do'] } },
+      do: { type: 'string', description: 'act: a single step (instead of steps)' }, ref: { type: 'string' }, name: { type: 'string' }, value: { type: 'string' }, key: { type: 'string' }, direction: { type: 'string' },
+      screenshot: { type: 'boolean', description: 'snapshot/act: add an image' }, snapshot: { type: 'boolean', description: 'act: false to skip the snapshot after' },
+      headless: { type: 'boolean' }, avd: { type: 'string' }, max_chars: { type: 'number' },
     }, required: ['action', 'conversation_id'] },
   },
   {
@@ -404,7 +423,7 @@ export function condensed(items: Item[], max: number) {
   return text.length > max ? text.slice(0, max / 3) + '\n\n[… middle clipped …]\n\n' + text.slice(-(2 * max) / 3) : text
 }
 
-const FEATURE_OF: Record<string, string> = { search_conversations: 'search', needs_me: 'needs_me', shepherd: 'shepherd', delegate: 'delegate', race: 'race', browser: 'browser', canvas: 'boards', board: 'boards' }
+const FEATURE_OF: Record<string, string> = { search_conversations: 'search', needs_me: 'needs_me', shepherd: 'shepherd', delegate: 'delegate', race: 'race', browser: 'browser', phone: 'phone', canvas: 'boards', board: 'boards' }
 async function call(name: string, args: any): Promise<string | { content: any[]; isError?: boolean }> {
   // Agents copy conversation links into id arguments: accept auto-m8://<id> and the old perch://<id>.
   if (args && typeof args === 'object') {
@@ -454,6 +473,14 @@ async function call(name: string, args: any): Promise<string | { content: any[];
     const content: any[] = [{ type: 'text', text: r.text ?? r.error ?? 'no reply' }]
     if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
     return { content }
+  }
+  if (name === 'phone') {
+    const port = process.env.PERCH_PORT ?? 4777
+    const owner = String(args.conversation_id || process.env.PERCH_CONVERSATION_ID || '')
+    const r: any = await (await fetch(`http://127.0.0.1:${port}/api/phone/tool`, { method: 'POST', headers: { 'Content-Type': 'application/json', Host: `127.0.0.1:${port}` }, body: JSON.stringify({ owner, args }), signal: AbortSignal.timeout(240_000) })).json()
+    const content: any[] = [{ type: 'text', text: r.text ?? r.error ?? 'no reply' }]
+    if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
+    return r.error ? { content, isError: true } : { content }
   }
   if (name === 'search_conversations') {
     // The same ranked search as the app: titles, messages, labels, notes, branches, PR titles.
