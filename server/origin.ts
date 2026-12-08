@@ -2,6 +2,7 @@
 // makes an edge: mentioning, reviewing or shepherding someone else's PR never claims it.
 import { createHash } from 'node:crypto'
 import { all, db, get, run } from './db.ts'
+import { inScope } from './scope.ts'
 
 db.exec(`
 create table if not exists work_origin_identity (id integer primary key check(id = 1), login text not null);
@@ -130,7 +131,7 @@ export function originChain(subject: string) {
 }
 
 export function originatedPrs(owner = originOwner()) {
-  return all<{ url: string }>(`select substr(subject, 4) url from work_origins where kind = 'pr' and owner = ?`, owner.toLowerCase()).map(r => r.url)
+  return all<{ url: string }>(`select substr(subject, 4) url from work_origins where kind = 'pr' and owner = ?`, owner.toLowerCase()).map(r => r.url).filter(inScope)
 }
 
 export function searchOrigins(query = '', limit = 50) {

@@ -8,6 +8,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, s
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { all, db, get, refreshMeta, run, tx } from './db.ts'
+import { inScope, purgeOutOfScope } from './scope.ts'
 import { ghJson, ghOffline, prBatch } from './gh.ts'
 import { posthogKey } from './keychain.ts'
 import { autonomyOn, settings, updateSettings, type Source } from './settings.ts'
@@ -335,9 +336,10 @@ export async function syncMyPrs() {
   if (ghOffline()) return
   try {
     const open = await ghJson<any[]>(['search', 'prs', '--author=@me', '--state=open', '--limit', '100', '--json', 'url,title,repository,isDraft,updatedAt,number'], { maxBuffer: 10e6, timeout: 45_000 })
+    purgeOutOfScope()
     tx(() => {
       run('update prs set authored = 0 where authored = 1')
-      for (const p of open) {
+      for (const p of open.filter(p => inScope(p.url))) {
         run(`insert into prs (url, repo, number, title, draft, updated_at, authored, state) values (?, ?, ?, ?, ?, ?, 1, 'OPEN')
              on conflict(url) do update set authored = 1, title = excluded.title`, p.url, p.repository?.nameWithOwner, p.number, p.title, p.isDraft ? 1 : 0, Date.parse(p.updatedAt))
       }
