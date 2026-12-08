@@ -19,3 +19,5 @@
 .phone-keys button.icon { font-size: 15px; padding: 0 6px; }
 .phone-type { display: flex; min-width: 0; }
 .phone-type input { width: 100%; min-width: 0; font-size: 16px; /* 16px: iOS doesn't zoom the page when it focuses */ padding: 3px 6px; }
+/* Beside the browser's side panel, not over it. */
+.chat.with-side-browser > .phone-dock { right: calc(var(--side-w, 50%) + 14px); }

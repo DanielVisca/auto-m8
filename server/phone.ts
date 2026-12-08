@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ownerName } from './owner.ts'
+import { get as dbGet, run as dbRun } from './db.ts'
 
 export type PhoneResult = { text: string; image?: string; error?: boolean }
 
@@ -256,15 +257,19 @@ async function showWindow() {
   await sh('/usr/bin/osascript', ['-e', 'tell application "System Events" to set frontmost of (first process whose name starts with "qemu-system") to true']).catch(() => {})
 }
 
-let lastUser: { owner: string; at: number } | null = null
+// Which chat the phone belongs to (its live view docks there), kept across server restarts.
+dbRun('create table if not exists phone_kv (k text primary key, v text)')
+const loadKv = (k: string) => { try { return JSON.parse(dbGet<{ v: string }>('select v from phone_kv where k = ?', k)?.v ?? 'null') } catch { return null } }
+const saveKv = (k: string, v: unknown) => dbRun('insert into phone_kv (k, v) values (?, ?) on conflict(k) do update set v = excluded.v', k, JSON.stringify(v))
+let lastUser: { owner: string; at: number } | null = loadKv('lastUser')
 
 // ---------- the live view (web/src/PhoneView.tsx) ----------
 // The chat whose agent used the phone last shows it docked; the user can take over (the agent's
 // actions then wait) to tap, swipe and type themselves, e.g. to sign in from their own phone.
 export const onPhoneChange = new Set<() => void>()
-const changed = () => { for (const f of onPhoneChange) try { f() } catch {} }
+const changed = () => { saveKv('lastUser', lastUser); saveKv('detached', detached); for (const f of onPhoneChange) try { f() } catch {} }
 let paused = false
-let detached: string | null = null // the chat that closed the dock; it comes back on the next agent action
+let detached: string | null = loadKv('detached') // the chat that closed the dock; it comes back on the next agent action
 let up = false
 export async function phoneStatus() {
   up = await booted().catch(() => false)
