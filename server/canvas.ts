@@ -84,8 +84,22 @@ export async function data(q: any): Promise<{ v: any; at: number; stale: boolean
 async function fetchSource(q: any) {
   let v: any
   if (q.source === 'posthog') {
-    const r: any = await posthogFetch(`/api/projects/${settings.posthog.projectId}/query/`, { method: 'POST', body: JSON.stringify({ query: { kind: 'HogQLQuery', query: String(q.hogql ?? q.query ?? '') } }) })
-    v = { columns: r.columns, rows: r.results, types: r.types }
+    // Any project the key can see, not just the one picked in Settings: project=<id>, or
+    // projects=true to list them (org / name / id) so a tile or agent can find the right one.
+    if (q.projects) {
+      const me: any = await posthogFetch('/api/users/@me/')
+      const rows: any[] = []
+      for (const org of me.organizations ?? []) {
+        const ps: any = await posthogFetch(`/api/organizations/${org.id}/projects/`)
+        for (const p of ps.results ?? ps ?? []) rows.push([org.name, p.name, p.id, p.id === settings.posthog.projectId])
+      }
+      v = { columns: ['organization', 'project', 'id', 'selected'], rows }
+    } else {
+      const project = Number(q.project ?? settings.posthog.projectId)
+      if (!Number.isInteger(project) || project <= 0) throw new Error('project should be a PostHog project id (list them with projects: true)')
+      const r: any = await posthogFetch(`/api/projects/${project}/query/`, { method: 'POST', body: JSON.stringify({ query: { kind: 'HogQLQuery', query: String(q.hogql ?? q.query ?? '') } }) })
+      v = { columns: r.columns, rows: r.results, types: r.types }
+    }
   } else if (q.source === 'github') {
     const path = String(q.path ?? '')
     if (!/^[\w./?&=%:+,-]+$/.test(path) || path.startsWith('-')) throw new Error('GitHub path should look like repos/OWNER/REPO/pulls?state=open')
@@ -112,6 +126,7 @@ Reply with one line of JSON, then the app in one \`\`\`html block. Nothing else.
 The app runs in a sandboxed iframe: plain HTML/CSS/JS, no build step. Prefer no libraries (SVG or canvas for charts). If you need one, load it from cdnjs.cloudflare.com with an exact version.
 It talks to the outside only through this API, already on the page (it is called perch for historical reasons; keep the names exactly):
 - await perch.data({ source: 'posthog', hogql: 'select … from events where timestamp > now() - interval 1 day …' }) → { columns, rows }
+  (add project: <id> for another PostHog project; perch.data({ source: 'posthog', projects: true }) lists them)
 - await perch.data({ source: 'github', path: 'repos/PostHog/posthog/pulls?state=open&per_page=50' }) → GitHub REST JSON (GET only)
 - await perch.data({ source: 'http', url: 'https://…' }) → JSON (or text)
 - await perch.data({ source: 'perch', path: '/api/home' }) → auto-m8's own data: /api/home (needsMe, running), /api/insights/prs (your PRs with area and outcome), /api/conversations?q=…
